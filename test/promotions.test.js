@@ -370,7 +370,7 @@ test('Promotions Management Complete Suite', async (t) => {
     assert.equal(checkDb, null, 'Promotion removed from MongoDB');
   });
 
-  await t.test('8. Customer frontend banner rendering produces festive markup with escaped content', () => {
+  await t.test('8. Customer frontend banner rendering produces clean markup with only admin title and description and escaped content', () => {
     let htmlOutput = '';
     const mockContainer = {
       set innerHTML(val) { htmlOutput = val; },
@@ -396,7 +396,9 @@ test('Promotions Management Complete Suite', async (t) => {
       assert.ok(htmlOutput.includes('class="promotion-banner"'), 'Outputs .promotion-banner');
       assert.ok(htmlOutput.includes('class="promotion-title"'), 'Outputs .promotion-title');
       assert.ok(htmlOutput.includes('class="promotion-description"'), 'Outputs .promotion-description');
-      assert.ok(htmlOutput.includes('class="promotion-badge"'), 'Outputs festive badge');
+      assert.ok(!htmlOutput.includes('class="promotion-badge"'), 'Does not output auto-generated badge');
+      assert.ok(!htmlOutput.includes('Festive Special'), 'Does not output default festive label');
+      assert.ok(!htmlOutput.includes('promotion-banner-header'), 'Does not output banner header wrapper');
       assert.ok(htmlOutput.includes('Festival of Lights Special &lt;script&gt;'), 'XSS tags properly escaped in title');
       assert.ok(htmlOutput.includes('20-day plan &amp; save big!'), 'Special characters properly escaped in description');
     } finally {

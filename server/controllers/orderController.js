@@ -7,7 +7,7 @@ const { TIFFIN_PRICES, tiffinDisplayName, ORDER_STATUSES } = require('../utils/c
 const { emitOrderUpdate } = require('../utils/orderEvents');
 const { parseDateInput, formatDateKey, addDays, startOfDay, getSubscriptionServiceDates } = require('../utils/tiffinPreparation');
 const { getOrderServiceDates, getCurrentServiceDate, resolveDeliveryStatus, applyDeliveryStatus, withCurrentDeliveryStatus } = require('../utils/deliveryStatus');
-const { PREPARATION_TYPES, TIFFIN_PREPARATION_ITEMS, TIFFIN_PREP_KEY_MAP, getTiffinPreparationType, buildDefaultTiffinItems, buildOrderTiffinItems, getLegacyOrderTiffinItems, isDeliveryTiffinOrder } = require('../utils/tiffinItems');
+const { PREPARATION_TYPES, TIFFIN_PREPARATION_ITEMS, TIFFIN_PREP_KEY_MAP, getTiffinPreparationType, buildDefaultTiffinItems, buildOrderTiffinItems, getLegacyOrderTiffinItems, isDeliveryTiffinOrder, resolvePackageMeta } = require('../utils/tiffinItems');
 const DeliveryPlan = require('../models/DeliveryPlan');
 const { extractDeliveryCatalogItems, resolveDeliveryCatalogSelection, normalizeItemKey, getCanonicalIdentity, resolveCustomItem } = require('../utils/deliveryCatalogItems');
 const { getOrderCustomer } = require('../utils/orderCustomer');
@@ -41,7 +41,15 @@ function deriveSubscriptionDates(startDateValue, endDateValue) {
 
 async function createTiffinSubscriptionsForOrder(order, payload = {}) {
   if (!order || order.type !== 'tiffin') return [];
-  const entries = Array.isArray(payload.tiffinPlans) ? payload.tiffinPlans.filter((entry) => entry && entry.packageType && entry.size) : [];
+  const rawEntries = Array.isArray(payload.tiffinPlans) ? payload.tiffinPlans : [];
+  const entries = rawEntries.map((entry) => {
+    if (!entry) return null;
+    const meta = resolvePackageMeta(entry);
+    const packageType = entry.packageType || meta.packageType;
+    const size = meta.size || entry.size;
+    if (!packageType || !size) return null;
+    return { ...entry, packageType, size };
+  }).filter(Boolean);
   if (!entries.length) return [];
 
   const { startDate, endDate } = deriveSubscriptionDates(payload.pickupDate || entries[0].startDate, entries[0].endDate || payload.endDate);
@@ -133,13 +141,16 @@ async function createOrder(req, res) {
     const byId = new Map(products.map((p) => [String(p._id), p]));
 
     for (const raw of items) {
-      if (!raw || !mongoose.isValidObjectId(raw.productId)) {
-        return res.status(400).json({ message: 'Each product order item must reference a catalog product.' });
+      let product = null;
+      if (raw && mongoose.isValidObjectId(raw.productId)) {
+        product = byId.get(String(raw.productId));
+      }
+      if (!product && raw && (raw.productName || raw.name)) {
+        product = await Product.findOne({ name: String(raw.productName || raw.name).trim(), active: true }).lean();
       }
 
-      const product = byId.get(String(raw.productId));
       if (!product) {
-        return res.status(400).json({ message: `Invalid or inactive product: ${raw.productId}` });
+        return res.status(400).json({ message: 'Each product order item must reference a catalog product.' });
       }
 
       const quantity = Math.max(1, Math.min(99, parseInt(raw.quantity, 10) || 1));
@@ -194,6 +205,39 @@ async function createOrder(req, res) {
         }
       }
 
+      // Requirement 6: Do not treat individual pickup products as DeliveryPlan or tiffin subscription plans.
+      if (!planRecord && !tp.packageType) {
+        let catalogProduct = null;
+        if (tp.planId && mongoose.isValidObjectId(tp.planId)) {
+          catalogProduct = await Product.findById(tp.planId).lean();
+        }
+        if (!catalogProduct && (tp.displayName || tp.name)) {
+          catalogProduct = await Product.findOne({ name: String(tp.displayName || tp.name).trim(), active: true }).lean();
+        }
+        if (catalogProduct) {
+          const quantity = Math.max(1, Math.min(99, parseInt(tp.quantity, 10) || 1));
+          if (catalogProduct.stock === 0) {
+            return res.status(400).json({ message: `${catalogProduct.name} is currently out of stock.` });
+          }
+          if (catalogProduct.stock < quantity) {
+            return res.status(400).json({ message: `Insufficient stock for ${catalogProduct.name}. Available: ${catalogProduct.stock}, requested: ${quantity}.` });
+          }
+          const subtotal = Math.round(catalogProduct.price * quantity * 100) / 100;
+          totalAmount += subtotal;
+          orderItems.push({
+            productId: catalogProduct._id,
+            productName: catalogProduct.name,
+            category: catalogProduct.category,
+            priceAtPurchase: catalogProduct.price,
+            quantity,
+            subtotal,
+            fulfillment: 'pickup',
+            deliveryStatus: 'PENDING'
+          });
+          continue;
+        }
+      }
+
       const packagePrices = tp.packageType && Object.prototype.hasOwnProperty.call(TIFFIN_PRICES, tp.packageType)
         ? TIFFIN_PRICES[tp.packageType]
         : null;
@@ -212,10 +256,13 @@ async function createOrder(req, res) {
         return res.status(400).json({ message: 'Invalid tiffin plan selection.' });
       }
       const quantity = Math.max(1, parseInt(tp.quantity, 10) || 1);
+      const meta = resolvePackageMeta(planRecord || tp);
+      const resolvedPkgType = planRecord?.packageType || meta.packageType || (tp.packageType ? String(tp.packageType) : null);
+      const resolvedSize = meta.size || planRecord?.size || (tp.size ? String(tp.size) : 'standard');
       const normalizedPlan = {
         ...tp,
-        packageType: planRecord?.packageType || (tp.packageType ? String(tp.packageType) : null),
-        size: planRecord?.size || (tp.size ? String(tp.size) : 'standard'),
+        packageType: resolvedPkgType,
+        size: resolvedSize,
         quantity
       };
       normalizedTiffinPlans.push(normalizedPlan);
@@ -248,6 +295,10 @@ async function createOrder(req, res) {
         displayName: name
       };
     }
+  }
+
+  if (normalizedTiffinPlans.length === 0 && orderType === 'tiffin') {
+    orderType = 'product';
   }
 
   const fulfillment = extractOrderFulfillment(orderItems);
@@ -325,8 +376,8 @@ async function createOrder(req, res) {
     customerId: customerDoc._id,
     customerSnapshot,
     items: orderItems,
-    ...(orderType === 'tiffin' ? {
-      tiffinItems: normalizedTiffinPlans.length ? buildDefaultTiffinItems(normalizedTiffinPlans) : []
+    ...(orderType === 'tiffin' && normalizedTiffinPlans.length ? {
+      tiffinItems: buildDefaultTiffinItems(normalizedTiffinPlans)
     } : {}),
     fulfillment,
     type: orderType,
@@ -343,7 +394,7 @@ async function createOrder(req, res) {
     placedAt: new Date()
   });
 
-  if (orderType === 'tiffin') {
+  if (orderType === 'tiffin' && normalizedTiffinPlans.length > 0) {
     try {
       await createTiffinSubscriptionsForOrder(order, { ...(req.body || {}), tiffinPlans: normalizedTiffinPlans });
     } catch (error) {
@@ -612,14 +663,15 @@ async function createManualOrder(req, res) {
       displayName: primaryPlan.displayName
     };
   } else if (hasDelivery) {
-    // Fallback to regex detection for backward compatibility with orders created without explicit plans
+    // Fallback to detection for backward compatibility with orders created without explicit plans
     for (const item of orderItems) {
-      const match = String(item.productName || '').match(/(Full\s*Meal|Curry(?:-|\s*)Only)(?:\s+Package)?(?:\s*\(|\s*[-—–:]\s*)(Single|Couple|Family)\)?/i);
-      if (match) {
+      const meta = resolvePackageMeta(item);
+      if (meta.packageType && meta.size) {
         detectedTiffinPlan = {
-          packageType: /^curry/i.test(match[1]) ? 'curry-only' : 'full',
-          size: match[2].toLowerCase(),
-          price: Number(item.priceAtPurchase) || 0
+          packageType: meta.packageType,
+          size: meta.size,
+          price: Number(item.priceAtPurchase) || 0,
+          displayName: item.productName
         };
         break;
       }
@@ -1152,18 +1204,14 @@ async function updateTiffinItems(req, res) {
 
   const deliveryTiffinItem = (order.items || []).find((i) => (i.fulfillment || order.fulfillment) === 'delivery' && (
     i.category === 'Tiffin Plans'
+    || ['full meal', 'curry-only'].includes(String(i.category || '').toLowerCase())
     || /^(?:Tiffin Plan\s*[-—–:]\s*)?(?:Full Meal Package|Curry(?:-|\s+)Only Package)\s*\(/i.test(i.productName)
+    || /^(?:Full Meal|Curry(?:-|\s+)Only|Trial Pack|Trial Curry)\b/i.test(i.productName)
   )) || (order.items || []).find((i) => i.category === 'Tiffin Plans');
 
-  let pkgType = order.tiffinPlan?.packageType;
-  let pkgSize = order.tiffinPlan?.size;
-  if ((!pkgType || !pkgSize) && deliveryTiffinItem) {
-    const match = String(deliveryTiffinItem.productName || '').match(/(Full\s*Meal|Curry(?:-|\s*)Only)(?:\s+Package)?(?:\s*\(|\s*[-—–:]\s*)(Single|Couple|Family)\)?/i);
-    if (match) {
-      if (!pkgType) pkgType = /^curry/i.test(match[1]) ? 'curry-only' : 'full';
-      if (!pkgSize) pkgSize = match[2].toLowerCase();
-    }
-  }
+  const meta = resolvePackageMeta({ ...deliveryTiffinItem, ...order.tiffinPlan });
+  let pkgType = meta.packageType;
+  let pkgSize = meta.size;
 
   const planDefaults = buildDefaultTiffinItems([{
     packageType: pkgType,
@@ -1258,12 +1306,16 @@ async function updateTiffinItems(req, res) {
     const identity = getCanonicalIdentity(resItem);
     if (!mergedMap.has(identity)) {
       const defaultOriginal = defaultQuantityByCanonical.get(identity) || 0;
-      const originalQuantity = Number.isInteger(resItem.originalQuantity)
-        ? resItem.originalQuantity
-        : (!resItem.isAdditional ? (defaultOriginal || resItem.quantity) : defaultOriginal);
-      const additionalQuantity = Number.isInteger(resItem.additionalQuantity)
-        ? resItem.additionalQuantity
-        : (resItem.isAdditional ? resItem.quantity : Math.max(0, resItem.quantity - originalQuantity));
+      const originalQuantity = defaultOriginal > 0
+        ? defaultOriginal
+        : (Number.isInteger(resItem.originalQuantity)
+            ? resItem.originalQuantity
+            : (!resItem.isAdditional ? (defaultOriginal || resItem.quantity) : defaultOriginal));
+      const additionalQuantity = defaultOriginal > 0
+        ? Math.max(0, resItem.quantity - defaultOriginal)
+        : (Number.isInteger(resItem.additionalQuantity)
+            ? resItem.additionalQuantity
+            : (resItem.isAdditional ? resItem.quantity : Math.max(0, resItem.quantity - originalQuantity)));
 
       mergedMap.set(identity, {
         productId: resItem.productId || null,
@@ -1271,7 +1323,7 @@ async function updateTiffinItems(req, res) {
         category: resItem.category || 'Tiffin Preparation',
         preparationType: resItem.preparationType || null,
         quantity: resItem.quantity,
-        isAdditional: Boolean(resItem.isAdditional || additionalQuantity > 0),
+        isAdditional: Boolean(additionalQuantity > 0 || (defaultOriginal === 0 && resItem.isAdditional)),
         itemKey: resItem.itemKey || null,
         size: resItem.size || null,
         originalQuantity,
@@ -1280,15 +1332,22 @@ async function updateTiffinItems(req, res) {
     } else {
       const existing = mergedMap.get(identity);
       existing.quantity += resItem.quantity;
-      const addQty = Number.isInteger(resItem.additionalQuantity)
-        ? resItem.additionalQuantity
-        : (resItem.isAdditional ? resItem.quantity : 0);
-      const origQty = Number.isInteger(resItem.originalQuantity)
-        ? resItem.originalQuantity
-        : (!resItem.isAdditional ? resItem.quantity : 0);
-      existing.additionalQuantity += addQty;
-      existing.originalQuantity += origQty;
-      existing.isAdditional = existing.additionalQuantity > 0 || existing.originalQuantity === 0;
+      const defaultOriginal = defaultQuantityByCanonical.get(identity) || 0;
+      if (defaultOriginal > 0) {
+        existing.originalQuantity = defaultOriginal;
+        existing.additionalQuantity = Math.max(0, existing.quantity - defaultOriginal);
+        existing.isAdditional = existing.additionalQuantity > 0;
+      } else {
+        const addQty = Number.isInteger(resItem.additionalQuantity)
+          ? resItem.additionalQuantity
+          : (resItem.isAdditional ? resItem.quantity : 0);
+        const origQty = Number.isInteger(resItem.originalQuantity)
+          ? resItem.originalQuantity
+          : (!resItem.isAdditional ? resItem.quantity : 0);
+        existing.additionalQuantity += addQty;
+        existing.originalQuantity += origQty;
+        existing.isAdditional = existing.additionalQuantity > 0 || existing.originalQuantity === 0;
+      }
     }
   }
 
@@ -1305,13 +1364,16 @@ async function updateTiffinItems(req, res) {
     if ((item?.fulfillment || order.fulfillment) !== 'delivery') return false;
     const cat = String(item?.category || '').toLowerCase();
     const name = String(item?.productName || '');
+    if (getTiffinPreparationType(name) || item?.preparationType) return false;
+    const meta = resolvePackageMeta(item);
+    if (meta.packageType && meta.size) return true;
     return /^(?:Tiffin Plan\s*[-—–:]\s*)?(?:Full Meal Package|Curry(?:-|\s+)Only Package)\s*\(/i.test(name)
-      || /^(?:Full Meal|Curry(?:-|\s+)Only)\b/i.test(name)
-      || (cat === 'tiffin plans' && !getTiffinPreparationType(name));
+      || /^(?:Full Meal|Curry(?:-|\s+)Only|Trial Pack|Trial Curry)\b/i.test(name)
+      || (['tiffin plans', 'full meal', 'curry-only'].includes(cat) && !getTiffinPreparationType(name));
   };
 
   const packageItems = existingItems.filter(isPackageItem);
-  const hasPackage = packageItems.length > 0 || Boolean(order.tiffinPlan?.packageType);
+  const hasPackage = packageItems.length > 0 || Boolean(pkgType && pkgSize) || Boolean(order.tiffinPlan?.packageType);
 
   if (hasPackage) {
     order.items = existingItems.map((item) => {

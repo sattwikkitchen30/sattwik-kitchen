@@ -1250,6 +1250,21 @@ th {
   display: inline;
   word-break: break-word;
 }
+.order-additional-items {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text, #333);
+}
+.order-additional-items .additional-items-heading {
+  font-weight: 600;
+  color: var(--brown, #5c3a21);
+  margin-bottom: 2px;
+}
+.order-additional-items .additional-item-entry {
+  word-break: break-word;
+  padding-left: 2px;
+}
 .order-item-cell .edit-tiffin-items-btn {
   display: inline-block;
   margin-top: 5px;

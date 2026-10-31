@@ -815,10 +815,10 @@ function createProductCard(product) {
     const plus = card.querySelector('.qty-plus');
     
     minus.addEventListener('click', () => {
-      updateQty(product.name, Number(product.price), (cart.get(product.name)?.qty || 0) - 1, product.stock);
+      updateQty(product.name, Number(product.price), (cart.get(product.name)?.qty || 0) - 1, product.stock, 'product', null, null, null, null, product._id, false);
     });
     plus.addEventListener('click', () => {
-      updateQty(product.name, Number(product.price), (cart.get(product.name)?.qty || 0) + 1, product.stock);
+      updateQty(product.name, Number(product.price), (cart.get(product.name)?.qty || 0) + 1, product.stock, 'product', null, null, null, null, product._id, false);
     });
   }
   
@@ -843,6 +843,55 @@ function extractTiffinMeta(item) {
   return { packageType, size };
 }
 
+function getPlanCardCartQuantity(card) {
+  if (!card) return 0;
+  const cardDisplayName = card.dataset?.tiffinDisplayName || card.getAttribute?.('data-tiffin-display-name') || card.querySelector?.('.plan-top span')?.textContent?.trim() || '';
+  const cardPlanId = card.dataset?.tiffinPlan || card.getAttribute?.('data-tiffin-plan') || '';
+  const cardPlanRecordId = card.dataset?.tiffinPlanId || card.getAttribute?.('data-tiffin-plan-id') || '';
+  const cardPkg = (card.dataset?.tiffinPackageType || card.getAttribute?.('data-tiffin-package-type') || '').toLowerCase();
+  const cardSize = (card.dataset?.tiffinSize || card.getAttribute?.('data-tiffin-size') || '').toLowerCase();
+
+  // 1. Direct lookup by cardDisplayName in cart
+  if (cardDisplayName) {
+    const item = cart.get(cardDisplayName);
+    if (item && item.qty !== undefined) return Math.max(0, Number(item.qty) || 0);
+  }
+
+  // 2. Synthetic lookup for standard full / curry packages
+  if (cardPkg && cardSize) {
+    const sizeCap = cardSize.charAt(0).toUpperCase() + cardSize.slice(1);
+    const synthetic = (cardPkg === 'curry-only' || cardPkg === 'curry')
+      ? `Curry-Only Package (${sizeCap})`
+      : `Full Meal Package (${sizeCap})`;
+    const item = cart.get(synthetic);
+    if (item && item.qty !== undefined) return Math.max(0, Number(item.qty) || 0);
+  }
+
+  // 3. Scan cart items for match
+  for (const item of cart.values()) {
+    if (!item) continue;
+    if (cardDisplayName && (item.name === cardDisplayName || item.displayName === cardDisplayName)) {
+      return Math.max(0, Number(item.qty) || 0);
+    }
+    if (cardPlanRecordId && item.planRecordId === cardPlanRecordId) {
+      return Math.max(0, Number(item.qty) || 0);
+    }
+    if (cardPkg && cardSize && item.packageType && item.size) {
+      const itPkg = String(item.packageType).toLowerCase();
+      const itSize = String(item.size).toLowerCase();
+      const pkgMatch = itPkg === cardPkg ||
+        ((itPkg === 'curry' || itPkg === 'curry-only') && (cardPkg === 'curry' || cardPkg === 'curry-only'));
+      if (pkgMatch && itSize === cardSize) {
+        return Math.max(0, Number(item.qty) || 0);
+      }
+    }
+    if (cardPlanId && item.size && (cardPlanId === `custom-${item.size}` || cardPlanId === `${item.packageType}-${item.size}`)) {
+      return Math.max(0, Number(item.qty) || 0);
+    }
+  }
+
+  return 0;
+}
 function syncTiffinPlanQuantity(packageType, size, quantity) {
   if (!packageType || !size) return;
   const directPkg = String(packageType).toLowerCase();
@@ -867,27 +916,37 @@ function syncTiffinPlanQuantity(packageType, size, quantity) {
 }
 
 function syncCatalogQuantity(item, quantity) {
-  if (item.category === 'tiffin') {
+  const safeQty = Math.max(0, Number(quantity) || 0);
+
+  if (item.isDeliveryPlan || (item.category === 'tiffin' && !item.productId) || isDeliveryEligibleName(item.name)) {
     const { packageType, size } = extractTiffinMeta(item);
     if (packageType && size) {
-      syncTiffinPlanQuantity(packageType, size, quantity);
+      syncTiffinPlanQuantity(packageType, size, safeQty);
     }
+
+    // Always synchronize all .plan-card elements against cart state
+    document.querySelectorAll('.plan-card').forEach((card) => {
+      const cardQty = getPlanCardCartQuantity(card);
+      const value = card.querySelector('.qty-value');
+      if (value) value.textContent = String(cardQty);
+      card.classList.toggle('selected', cardQty > 0);
+    });
     return;
   }
 
   document.querySelectorAll('.product-card').forEach((card) => {
     if (card.dataset.name !== item.name) return;
     const value = card.querySelector('.qty-value');
-    if (value) value.textContent = String(quantity);
-    card.classList.toggle('selected', quantity > 0);
+    if (value) value.textContent = String(safeQty);
+    card.classList.toggle('selected', safeQty > 0);
 
     const plusButton = card.querySelector('.qty-plus');
     const product = productMap.get(item.name);
-    if (plusButton && product) plusButton.disabled = quantity >= (product.stock || 0);
+    if (plusButton && product) plusButton.disabled = safeQty >= (product.stock || 0);
   });
 }
 
-function updateQty(name, price, nextQty, maxStock = null, category = 'product', packageType = null, size = null) {
+function updateQty(name, price, nextQty, maxStock = null, category = 'product', packageType = null, size = null, planRecordId = null, displayName = null, productId = null, isDeliveryPlan = null) {
   const safeQty = Math.max(0, Number(nextQty) || 0);
   
   if (!isOrderableItem(name) && safeQty > 0) {
@@ -904,10 +963,31 @@ function updateQty(name, price, nextQty, maxStock = null, category = 'product', 
   if (safeQty === 0) {
     cart.delete(name);
   } else {
-    cart.set(name, { name, price, qty: safeQty, category, packageType, size });
+    const existing = cart.get(name);
+    const resolvedPackageType = packageType !== null && packageType !== undefined ? packageType : (existing?.packageType ?? null);
+    const resolvedSize = size !== null && size !== undefined ? size : (existing?.size ?? null);
+    const resolvedPlanRecordId = planRecordId || existing?.planRecordId || null;
+    const resolvedDisplayName = displayName || existing?.displayName || name;
+    const resolvedProductId = productId || existing?.productId || productMap.get(name)?._id || null;
+    const resolvedIsDeliveryPlan = isDeliveryPlan !== null && isDeliveryPlan !== undefined
+      ? isDeliveryPlan
+      : (existing?.isDeliveryPlan ?? (category === 'tiffin' || Boolean(resolvedPlanRecordId)));
+
+    cart.set(name, {
+      name,
+      price,
+      qty: safeQty,
+      category,
+      packageType: resolvedPackageType,
+      size: resolvedSize,
+      planRecordId: resolvedPlanRecordId,
+      displayName: resolvedDisplayName,
+      productId: resolvedProductId,
+      isDeliveryPlan: resolvedIsDeliveryPlan
+    });
   }
 
-  syncCatalogQuantity({ name, category, packageType, size }, safeQty);
+  syncCatalogQuantity({ name, category, packageType, size, planRecordId, displayName: displayName || name, productId, isDeliveryPlan }, safeQty);
   persistCart();
   renderCart();
 }
@@ -1031,7 +1111,7 @@ cartItems?.addEventListener('click', (event) => {
       // Get current stock from product map
       const product = productMap.get(productName);
       const maxStock = product ? (product.stock || 0) : null;
-      updateQty(productName, item.price, Number(item.qty) + Number(stepper.dataset.delta), maxStock, item.category, item.packageType, item.size);
+      updateQty(productName, item.price, Number(item.qty) + Number(stepper.dataset.delta), maxStock, item.category, item.packageType, item.size, item.planRecordId, item.displayName, item.productId, item.isDeliveryPlan);
     }
     return;
   }
@@ -1053,7 +1133,10 @@ const fetchProducts = async () => {
     if (!response.ok) throw new Error('Unable to load menu');
     const data = await response.json();
     const products = Array.isArray(data.products) ? data.products : [];
-    products.forEach((product) => productMap.set(product.name, product));
+    products.forEach((product) => {
+      productMap.set(product.name, product);
+      if (product._id) productMap.set(String(product._id), product);
+    });
     
     // Clean cart to remove non-orderable products after products are loaded
     cleanCartForTiffinOnly();
@@ -1089,11 +1172,22 @@ function cleanCartForTiffinOnly() {
 }
 
 function initializeTiffinPlanQuantities() {
-  document.querySelectorAll('[data-tiffin-qty], .plan-card .qty-value').forEach((el) => {
-    el.textContent = '0';
-  });
+  const planCards = document.querySelectorAll('.plan-card');
+  if (planCards.length > 0) {
+    planCards.forEach((card) => {
+      const qty = getPlanCardCartQuantity(card);
+      const qtyValue = card.querySelector('.qty-value');
+      if (qtyValue) qtyValue.textContent = String(qty);
+      card.classList.toggle('selected', qty > 0);
+    });
+  } else {
+    document.querySelectorAll('[data-tiffin-qty], .plan-card .qty-value').forEach((el) => {
+      el.textContent = '0';
+    });
+  }
+
   cart.forEach((item) => {
-    if (item.category === 'tiffin' || isDeliveryEligibleName(item.name)) {
+    if ((item.isDeliveryPlan || (item.category === 'tiffin' && !item.productId)) && isDeliveryEligibleName(item.name)) {
       const { packageType, size } = extractTiffinMeta(item);
       if (packageType && size) {
         item.category = 'tiffin';
@@ -1138,9 +1232,6 @@ function renderPromotions(promotions) {
 
   container.innerHTML = promotions.map((p) => `
     <article class="promotion-banner" role="region" aria-label="${escapeProductHtml(p.title)}">
-      <div class="promotion-banner-header">
-        <span class="promotion-badge">✨ Festive Special</span>
-      </div>
       <h3 class="promotion-title">${escapeProductHtml(p.title)}</h3>
       <p class="promotion-description">${escapeProductHtml(p.description)}</p>
     </article>
@@ -1264,17 +1355,17 @@ function renderDeliveryPlans(plans) {
     const choose = card.querySelector('.plan-choose-btn');
     
     minus.addEventListener('click', () => {
-      const currentQty = cart.get(planName)?.qty || 0;
+      const currentQty = getPlanCardCartQuantity(card);
       updateQty(planName, price, Math.max(0, currentQty - 1), null, 'tiffin', packageType, size, planRecordId, displayName);
     });
     
     plus.addEventListener('click', () => {
-      const currentQty = cart.get(planName)?.qty || 0;
+      const currentQty = getPlanCardCartQuantity(card);
       updateQty(planName, price, currentQty + 1, null, 'tiffin', packageType, size, planRecordId, displayName);
     });
     
     choose.addEventListener('click', () => {
-      const currentQty = cart.get(planName)?.qty || 0;
+      const currentQty = getPlanCardCartQuantity(card);
       updateQty(planName, price, currentQty + 1, null, 'tiffin', packageType, size, planRecordId, displayName);
     });
   });
@@ -1397,6 +1488,32 @@ customerDetailsForm?.addEventListener('submit', async (event) => {
   const itemsSubtotal = cartItemsList.reduce((sum, it) => sum + (Number(it.price || 0) * Number(it.qty || 0)), 0);
   const calculatedTotal = Math.round((itemsSubtotal + (customRequest ? customAmountVal : 0)) * 100) / 100;
 
+  const catalogProductItems = [];
+  const subscriptionPlanItems = [];
+
+  cartItemsList.forEach((item) => {
+    const matchedProduct = (item.productId && productMap.get(String(item.productId))) || productMap.get(item.name);
+    const isCatalogProduct = Boolean(matchedProduct) || (item.productId && !item.isDeliveryPlan && !item.planRecordId);
+
+    if (isCatalogProduct) {
+      catalogProductItems.push({
+        productId: matchedProduct?._id || item.productId,
+        productName: matchedProduct?.name || item.name,
+        quantity: item.qty
+      });
+    } else {
+      subscriptionPlanItems.push({
+        planId: item.planRecordId || undefined,
+        displayName: item.displayName || item.name,
+        packageType: item.packageType || null,
+        size: item.size || null,
+        quantity: item.qty,
+        price: item.price,
+        fulfillment: getOrderItemFulfillment(item.name, item.category)
+      });
+    }
+  });
+
   const payload = {
     customer: {
       firstName: customerFirstName.value.trim(),
@@ -1408,17 +1525,9 @@ customerDetailsForm?.addEventListener('submit', async (event) => {
     customRequest,
     customAmount: customAmountVal,
     totalAmount: calculatedTotal,
-    items: cartItemsList.filter((item) => item.category !== 'tiffin').map((item) => ({
-      productId: productMap.get(item.name)?._id || null,
-      quantity: item.qty
-    })),
-    tiffinPlans: cartItemsList.filter((item) => item.category === 'tiffin').map((item) => ({
-      packageType: item.packageType,
-      size: item.size,
-      quantity: item.qty,
-      fulfillment: getOrderItemFulfillment(item.name, item.category)
-    })),
-    type: customRequest ? 'custom' : (cartItemsList.some((item) => item.category === 'tiffin') ? 'tiffin' : 'product')
+    items: catalogProductItems,
+    tiffinPlans: subscriptionPlanItems,
+    type: customRequest ? 'custom' : (subscriptionPlanItems.length > 0 ? 'tiffin' : 'product')
   };
   payload.pickupDate = pickupDateInput.value;
 
@@ -1730,6 +1839,7 @@ if (typeof module !== 'undefined' && module.exports) {
     cart,
     parseTiffinPlanId,
     extractTiffinMeta,
+    getPlanCardCartQuantity,
     syncTiffinPlanQuantity,
     syncCatalogQuantity,
     updateQty,

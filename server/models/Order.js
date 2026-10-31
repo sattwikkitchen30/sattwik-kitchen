@@ -123,11 +123,13 @@ orderSchema.pre('validate', async function () {
     this.items.forEach((item) => {
       const name = String(item?.productName || '').trim();
       const cat = String(item?.category || '').trim().toLowerCase();
-      const isDelivery = item?.fulfillment === 'delivery'
+      const isCatalogProduct = Boolean(item?.productId);
+      const isDelivery = !isCatalogProduct && (
+        item?.fulfillment === 'delivery'
         || cat === 'tiffin plans'
         || cat === 'tiffin preparation'
-        || cat === 'tiffin'
-        || /^(?:Full Meal Package|Curry(?:-|\s+)Only Package)\s*\(/i.test(name);
+        || /^(?:Full Meal Package|Curry(?:-|\s+)Only Package)\s*\(/i.test(name)
+      );
       item.fulfillment = isDelivery ? 'delivery' : 'pickup';
     });
     const deliveryCount = this.items.filter((item) => item.fulfillment === 'delivery').length;

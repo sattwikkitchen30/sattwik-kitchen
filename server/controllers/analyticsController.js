@@ -501,7 +501,7 @@ async function tiffinPreparation(req, res) {
 
   const directOrders = (mongoose.connection?.readyState === 1 || Order.find !== mongoose.Model.find)
     ? await Order.find({
-        status: { $in: ['ACCEPTED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'confirmed', 'preparing', 'ready', 'delivered'] },
+        status: { $in: ['PENDING', 'ACCEPTED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'confirmed', 'preparing', 'ready', 'delivered', 'pending', 'accepted'] },
         $and: [
           {
             $or: [

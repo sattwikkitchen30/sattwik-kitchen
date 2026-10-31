@@ -337,6 +337,129 @@ function renderFeedbackSection(component) {
   `;
 }
 
+const TIFFIN_PACKAGE_RULES = {
+  full: {
+    single: { smallDal: 1, smallCurry: 1, chapathi: 4, riceBox: 1, smallCurd: 1 },
+    couple: { mediumDal: 1, mediumCurry: 1, chapathi: 4, riceBox: 1, smallCurd: 1 },
+    family: { largeDal: 1, largeCurry: 1, chapathi: 6, riceBox: 1, bigCurd: 1 }
+  },
+  'curry-only': {
+    single: { smallDal: 1, smallCurry: 1 },
+    couple: { mediumDal: 1, mediumCurry: 1 },
+    family: { largeDal: 1, largeCurry: 1 }
+  }
+};
+
+function getTiffinItemIdentity(item) {
+  if (!item) return '';
+  if (item.productId) return `product:${String(item.productId)}`;
+  if (item.preparationType) return String(item.preparationType);
+  const name = String(item.productName || '').toLowerCase();
+  const size = /\b(big|large)\b/.test(name) ? 'large' : /\b(medium|med)\b/.test(name) ? 'medium' : 'small';
+  if (/\bdal\b/.test(name)) return `${size}Dal`;
+  if (/\bcurr(?:y|ies)\b/.test(name)) return `${size}Curry`;
+  if (/\bcurd\b/.test(name)) return size === 'large' ? 'bigCurd' : 'smallCurd';
+  if (/\bchapath?i\b|\bchapatti\b/.test(name)) return 'chapathi';
+  if (/\brice\b/.test(name)) return 'riceBox';
+  return name;
+}
+
+function resolvePackageMeta(planOrItem) {
+  if (!planOrItem) return { packageType: null, size: null };
+  const name = String(planOrItem?.displayName || planOrItem?.productName || planOrItem?.name || '').trim();
+  const cat = String(planOrItem?.category || '').trim().toLowerCase();
+  const rawSize = String(planOrItem?.size || '').trim();
+  const combined = `${name} ${rawSize} ${cat}`.toLowerCase();
+
+  let packageType = planOrItem?.packageType || null;
+  if (!packageType || packageType === 'null') {
+    if (/\bcurry\b/.test(combined)) {
+      packageType = 'curry-only';
+    } else if (/\bfull\b|\btrial\b/.test(combined) || cat === 'full meal' || cat === 'tiffin plans') {
+      packageType = 'full';
+    }
+  }
+
+  let size = null;
+  if (/\bfamily\b/.test(combined)) size = 'family';
+  else if (/\bcouple\b/.test(combined)) size = 'couple';
+  else if (/\bsingle\b/.test(combined)) size = 'single';
+  else if (['single', 'couple', 'family'].includes(rawSize.toLowerCase())) size = rawSize.toLowerCase();
+
+  return { packageType, size };
+}
+
+function extractAdditionalTiffinItems(order) {
+  if (!order || !Array.isArray(order.tiffinItems) || !order.tiffinItems.length) {
+    return [];
+  }
+  const items = Array.isArray(order.items) ? order.items : [];
+  const planItem = items.find((i) => (i.fulfillment || order.fulfillment) === 'delivery' && (
+    i.category === 'Tiffin Plans' ||
+    ['full meal', 'curry-only'].includes(String(i.category || '').toLowerCase()) ||
+    /^(?:Tiffin Plan\s*[-—–:]\s*)?(?:Full Meal Package|Curry(?:-|\s+)Only Package)\s*\(/i.test(i.productName) ||
+    /^(?:Full Meal|Curry(?:-|\s+)Only|Trial Pack|Trial Curry)\b/i.test(i.productName)
+  )) || items.find((i) => i.category === 'Tiffin Plans');
+
+  const meta = resolvePackageMeta({ ...(order.tiffinPlan || {}), ...(planItem || {}) });
+  let pkgType = meta.packageType;
+  let pkgSize = meta.size;
+  let planQuantity = planItem ? (Number(planItem.quantity) || 1) : 1;
+
+  const baseQuantities = new Map();
+  const hasPackage = Boolean(pkgType && pkgSize && TIFFIN_PACKAGE_RULES[pkgType]?.[pkgSize]);
+
+  if (hasPackage) {
+    const rule = TIFFIN_PACKAGE_RULES[pkgType][pkgSize];
+    for (const [prepType, qty] of Object.entries(rule)) {
+      baseQuantities.set(prepType, qty * planQuantity);
+    }
+  } else {
+    for (const item of items) {
+      if ((item.fulfillment || order.fulfillment) === 'delivery') {
+        const ident = getTiffinItemIdentity(item);
+        if (ident) {
+          baseQuantities.set(ident, (baseQuantities.get(ident) || 0) + (Number(item.quantity) || 0));
+        }
+      }
+    }
+  }
+
+  const additional = [];
+  for (const item of order.tiffinItems) {
+    const ident = getTiffinItemIdentity(item);
+    const baseQty = baseQuantities.get(ident) || 0;
+    const itemTotalQty = Number(item.quantity) || 0;
+    let extraQty = 0;
+
+    if (baseQty > 0) {
+      if (itemTotalQty > baseQty) {
+        extraQty = itemTotalQty - baseQty;
+      }
+    } else {
+      if (Number.isInteger(item.additionalQuantity) && item.additionalQuantity > 0) {
+        extraQty = item.additionalQuantity;
+      } else if (item.isAdditional) {
+        extraQty = itemTotalQty;
+      } else if (hasPackage) {
+        extraQty = itemTotalQty;
+      }
+    }
+
+    if (extraQty > 0) {
+      const rawName = item.productName || 'Additional Item';
+      additional.push({
+        ...item,
+        productName: rawName,
+        quantity: extraQty,
+        size: item.size || null
+      });
+    }
+  }
+
+  return additional;
+}
+
 // ─── Component card renderer ──────────────────────────────────────────────────
 function renderComponent(component) {
   const { type, order, items, status, amount } = component;
@@ -345,9 +468,14 @@ function renderComponent(component) {
 
   // ── Item summary ──
   const deliveryItems = (order.items || []).filter((i) => i.fulfillment === 'delivery');
-  const itemSummary = isPickup
+  const additionalTiffin = !isPickup ? extractAdditionalTiffinItems(order) : [];
+  const baseSummary = isPickup
     ? items.map((i) => `${escapeHtml(i.productName)} × ${Number(i.quantity) || 0}`).join(', ')
     : deliveryItems.map((i) => `${escapeHtml(tiffinPlanName(i, order, deliveryItems))} × ${Number(i.quantity) || 0}`).join(', ');
+  const additionalSummary = additionalTiffin.length
+    ? additionalTiffin.map((i) => `${escapeHtml(i.productName)} × ${Number(i.quantity) || 0}`).join(', ')
+    : '';
+  const itemSummary = additionalSummary ? `${baseSummary}, ${additionalSummary}` : baseSummary;
 
   // ── Date label ──
   const dateInfo = isPickup
@@ -455,6 +583,7 @@ function renderComponent(component) {
             <p class="order-details-items-heading">Items</p>
             <ul class="order-details-items">
               ${items.map((i) => `<li><span>${escapeHtml(isPickup ? i.productName : tiffinPlanName(i, order, deliveryItems))}</span><span>× ${Number(i.quantity) || 0}</span><span>${escapeHtml(money((Number(i.subtotal) || 0)))}</span></li>`).join('')}
+              ${additionalTiffin.map((i) => `<li class="additional-order-item"><span>${escapeHtml(i.productName)} <small class="badge-additional" style="font-size:10px; background:#f2e9dc; color:#5c3a21; padding:1px 5px; border-radius:4px; font-weight:600; margin-left:4px;">Additional</small></span><span>× ${Number(i.quantity) || 0}</span><span>—</span></li>`).join('')}
             </ul>
             ${overallTotalNote}
           </div>
@@ -914,6 +1043,8 @@ if (typeof module !== 'undefined' && module.exports) {
     renderFeedbackSection,
     getCustomerOrderComments,
     extractComponents,
-    classifyComponent
+    classifyComponent,
+    extractAdditionalTiffinItems,
+    renderComponent
   };
 }

@@ -1,6 +1,6 @@
 const { DateTime } = require('luxon');
 const { TIFFIN_MENU_BY_WEEKDAY } = require('./constants');
-const { buildDefaultTiffinItems, getLegacyOrderTiffinItems, getTiffinPreparationType } = require('./tiffinItems');
+const { buildDefaultTiffinItems, getLegacyOrderTiffinItems, getTiffinPreparationType, resolvePackageMeta } = require('./tiffinItems');
 
 const BUSINESS_TIMEZONE = process.env.BUSINESS_TIMEZONE || 'America/Vancouver';
 const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -232,7 +232,13 @@ function buildActivePlanCounts(subscriptions = []) {
   for (const entry of subscriptions) {
     if (!entry) continue;
     const order = (entry.orderId && typeof entry.orderId === 'object') ? entry.orderId : entry;
-    const plan = entry.packageType ? entry : order.tiffinPlan;
+    let plan = entry.packageType ? entry : order.tiffinPlan;
+    if (!plan || !plan.packageType || !plan.size) {
+      const meta = resolvePackageMeta(plan || order);
+      if (meta.packageType && meta.size) {
+        plan = { ...(plan || {}), packageType: meta.packageType, size: meta.size };
+      }
+    }
     if (!plan || !plan.packageType || !plan.size) continue;
     const packageType = String(plan.packageType).toLowerCase();
     const size = String(plan.size).toLowerCase();

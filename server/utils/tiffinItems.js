@@ -77,6 +77,31 @@ const TIFFIN_PREP_KEY_MAP = {
   riceBox: { itemKey: 'rice', size: null }
 };
 
+function resolvePackageMeta(planOrItem) {
+  if (!planOrItem) return { packageType: null, size: null };
+  const name = String(planOrItem?.displayName || planOrItem?.productName || planOrItem?.name || '').trim();
+  const cat = String(planOrItem?.category || '').trim().toLowerCase();
+  const rawSize = String(planOrItem?.size || '').trim();
+  const combined = `${name} ${rawSize} ${cat}`.toLowerCase();
+
+  let packageType = planOrItem?.packageType || null;
+  if (!packageType || packageType === 'null') {
+    if (/\bcurry\b/.test(combined)) {
+      packageType = 'curry-only';
+    } else if (/\bfull\b|\btrial\b/.test(combined) || cat === 'full meal' || cat === 'tiffin plans') {
+      packageType = 'full';
+    }
+  }
+
+  let size = null;
+  if (/\bfamily\b/.test(combined)) size = 'family';
+  else if (/\bcouple\b/.test(combined)) size = 'couple';
+  else if (/\bsingle\b/.test(combined)) size = 'single';
+  else if (['single', 'couple', 'family'].includes(rawSize.toLowerCase())) size = rawSize.toLowerCase();
+
+  return { packageType, size };
+}
+
 function isDeliveryTiffinOrder(order) {
   if (!order) return false;
   const items = Array.isArray(order.items) ? order.items : [];
@@ -103,8 +128,10 @@ function isDeliveryTiffinOrder(order) {
     return cat === 'tiffin plans'
       || cat === 'tiffin preparation'
       || cat === 'tiffin'
+      || cat === 'full meal'
+      || cat === 'curry-only'
       || /^(?:Tiffin Plan\s*[-—–:]\s*)?(?:Full Meal Package|Curry(?:-|\s+)Only Package)\s*\(/i.test(name)
-      || /^(?:Full Meal|Curry(?:-|\s+)Only)\b/i.test(name)
+      || /^(?:Full Meal|Curry(?:-|\s+)Only|Trial Pack|Trial Curry)\b/i.test(name)
       || Boolean(getTiffinPreparationType(name))
       || Boolean(item.preparationType);
   });
@@ -112,7 +139,8 @@ function isDeliveryTiffinOrder(order) {
   if (hasDeliveryPlanItem) return true;
 
   const hasTiffinTypeOrPlan = order.type === 'tiffin'
-    || Boolean(order.tiffinPlan?.packageType);
+    || Boolean(order.tiffinPlan?.packageType)
+    || Boolean(order.tiffinPlan?.size);
 
   if (hasTiffinTypeOrPlan && (hasDeliveryItems || isOrderDeliveryFulfillment)) {
     return true;
@@ -136,17 +164,12 @@ function buildOrderTiffinItems(items = [], tiffinPlan = null, fallbackPlan = nul
     const name = String(item?.productName || '').trim();
     const cat = String(item?.category || '').trim().toLowerCase();
 
-    // 1. Check if item matches a Full Meal or Curry-Only package bundle
-    const match = name.match(/(Full\s*Meal|Curry(?:-|\s*)Only)(?:\s+Package)?(?:\s*\(|\s*[-—–:]\s*)(Single|Couple|Family)\)?/i);
-    let pkgType = match ? (/^curry/i.test(match[1]) ? 'curry-only' : 'full') : null;
-    let pkgSize = match ? match[2].toLowerCase() : null;
+    // 1. Check if item matches a subscription package bundle
+    const meta = resolvePackageMeta({ ...tiffinPlan, ...fallbackPlan, ...item });
+    let pkgType = meta.packageType;
+    let pkgSize = meta.size;
 
-    if (!pkgType && (cat === 'tiffin plans' || /^(?:Full Meal|Curry(?:-|\s+)Only)\b/i.test(name))) {
-      pkgType = tiffinPlan?.packageType || (/^curry/i.test(name) ? 'curry-only' : 'full');
-      pkgSize = tiffinPlan?.size || null;
-    }
-
-    if (pkgType && pkgSize) {
+    if (pkgType && pkgSize && TIFFIN_PREPARATION_RULES[pkgType]?.[pkgSize]) {
       const expandedDefaults = buildDefaultTiffinItems([{
         packageType: pkgType,
         size: pkgSize,
@@ -294,5 +317,6 @@ module.exports = {
   buildDefaultTiffinItems,
   buildOrderTiffinItems,
   getLegacyOrderTiffinItems,
-  isDeliveryTiffinOrder
+  isDeliveryTiffinOrder,
+  resolvePackageMeta
 };

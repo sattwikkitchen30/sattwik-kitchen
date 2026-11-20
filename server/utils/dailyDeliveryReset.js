@@ -1,17 +1,69 @@
 const mongoose = require('mongoose');
 const { DateTime } = require('luxon');
 const { addDays, endOfDay, formatDateKey, isServiceDay, startOfDay, getSubscriptionServiceDates } = require('./tiffinPreparation');
-const { getCurrentServiceDate, getOrderServiceDates } = require('./deliveryStatus');
+const { getCurrentServiceDate, getOrderServiceDates, isFinalDeliveryCompleted } = require('./deliveryStatus');
 const { emitOrderUpdate } = require('./orderEvents');
 
 const BUSINESS_TIMEZONE = process.env.BUSINESS_TIMEZONE || 'America/Vancouver';
+
+async function resetBreakOrders(Order, { now = new Date(), app } = {}) {
+  const todayKey = formatDateKey(now);
+  if (!todayKey) return 0;
+
+  const candidates = await Order.find({
+    status: 'BREAK'
+  }).lean();
+
+  let resetCount = 0;
+  for (const order of candidates) {
+    const endKey = order.breakEndDate ? formatDateKey(order.breakEndDate) : null;
+    if (endKey && todayKey > endKey) {
+      const update = {
+        $set: {
+          status: 'ACCEPTED',
+          acceptedAt: now,
+          breakStartDate: null,
+          breakEndDate: null,
+          'items.$[delivery].deliveryStatus': 'ACCEPTED'
+        }
+      };
+
+      const options = {
+        new: true,
+        runValidators: true,
+        arrayFilters: [{ 'delivery.fulfillment': 'delivery' }]
+      };
+
+      const hasDeliveryItems = (order.items || []).some((i) => i.fulfillment === 'delivery');
+      if (!hasDeliveryItems) {
+        delete update.$set['items.$[delivery].deliveryStatus'];
+        delete options.arrayFilters;
+      }
+
+      const updated = await Order.findOneAndUpdate(
+        { _id: order._id, status: 'BREAK' },
+        update,
+        options
+      );
+
+      if (updated) {
+        resetCount += 1;
+        if (app) {
+          const updatedDoc = typeof updated.toObject === 'function' ? updated.toObject() : updated;
+          emitOrderUpdate(app, updatedDoc);
+        }
+      }
+    }
+  }
+  return resetCount;
+}
 
 async function expireSubscriptionOrders(Order, { now = new Date(), app } = {}) {
   const todayKey = formatDateKey(now);
   if (!todayKey) return 0;
 
   const query = {
-    status: { $nin: ['CANCELLED', 'EXPIRED'] },
+    status: { $nin: ['CANCELLED', 'EXPIRED', 'BREAK'] },
     $or: [
       { type: 'tiffin' },
       { 'items.fulfillment': 'delivery' },
@@ -39,11 +91,15 @@ async function expireSubscriptionOrders(Order, { now = new Date(), app } = {}) {
     const endDateKey = endDate ? formatDateKey(endDate) : null;
 
     if (endDateKey && todayKey >= endDateKey) {
+      if (!isFinalDeliveryCompleted(order, endDate)) {
+        continue;
+      }
       const hasDeliveryItems = items.some((i) => i.fulfillment === 'delivery');
       const isDelivered = order.status === 'DELIVERED' || items.find((i) => i.fulfillment === 'delivery')?.deliveryStatus === 'DELIVERED';
 
       const updateSet = {
-        status: 'EXPIRED'
+        status: 'EXPIRED',
+        finalDeliveryCompleted: true
       };
       if (hasDeliveryItems) {
         updateSet['items.$[delivery].deliveryStatus'] = isDelivered ? 'DELIVERED' : 'EXPIRED';
@@ -131,6 +187,7 @@ async function resetDeliveredOrders(Order, { now = new Date(), app } = {}) {
       }, {
         $set: {
           status: 'EXPIRED',
+          finalDeliveryCompleted: true,
           deliveryStatusDate: today,
           'items.$[delivery].deliveryStatus': 'DELIVERED'
         }
@@ -142,6 +199,17 @@ async function resetDeliveredOrders(Order, { now = new Date(), app } = {}) {
       const updatedOrder = typeof updateQuery2?.lean === 'function' ? await updateQuery2.lean() : await updateQuery2;
       if (!updatedOrder) continue;
       resetCount += 1;
+      if (mongoose.connection && mongoose.connection.readyState === 1) {
+        try {
+          const TiffinSubscription = mongoose.models.TiffinSubscription || require('../models/TiffinSubscription');
+          await TiffinSubscription.updateMany(
+            { orderId: order._id, status: { $ne: 'CANCELLED' } },
+            { $set: { status: 'EXPIRED' } }
+          );
+        } catch {
+          // ignore
+        }
+      }
       if (app) emitOrderUpdate(app, updatedOrder);
       continue;
     }
@@ -179,6 +247,8 @@ function startDailyDeliveryReset(Order, app, { now = () => new Date(), setTimeou
       const currentTime = now();
       const expiredCount = await expireSubscriptionOrders(Order, { now: currentTime, app });
       if (expiredCount) console.info(`[sattwik] expired ${expiredCount} subscription(s) for ${formatDateKey(currentTime)}`);
+      const breakCount = await resetBreakOrders(Order, { now: currentTime, app });
+      if (breakCount) console.info(`[sattwik] reset ${breakCount} break subscription(s) for ${formatDateKey(currentTime)}`);
       const resetCount = await resetDeliveredOrders(Order, { now: currentTime, app });
       if (resetCount) console.info(`[sattwik] reset ${resetCount} delivered subscription(s) for ${formatDateKey(currentTime)}`);
     } catch (error) {
@@ -187,11 +257,7 @@ function startDailyDeliveryReset(Order, app, { now = () => new Date(), setTimeou
     if (stopped) return;
     const currentTime = now();
     const vancouverNow = DateTime.fromJSDate(currentTime).setZone(BUSINESS_TIMEZONE);
-    let nextServiceDay = vancouverNow.plus({ days: 1 }).startOf('day');
-    while (!isServiceDay(nextServiceDay.toJSDate())) {
-      nextServiceDay = nextServiceDay.plus({ days: 1 });
-    }
-    const nextRun = nextServiceDay.set({ second: 5, millisecond: 0 }).toJSDate();
+    const nextRun = vancouverNow.plus({ days: 1 }).startOf('day').set({ second: 5, millisecond: 0 }).toJSDate();
     timer = setTimeoutFn(run, Math.max(1000, nextRun.getTime() - currentTime.getTime()));
     timer.unref?.();
   };
@@ -202,4 +268,4 @@ function startDailyDeliveryReset(Order, app, { now = () => new Date(), setTimeou
   };
 }
 
-module.exports = { expireSubscriptionOrders, resetDeliveredOrders, startDailyDeliveryReset };
+module.exports = { expireSubscriptionOrders, resetBreakOrders, resetDeliveredOrders, startDailyDeliveryReset };

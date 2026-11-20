@@ -115,12 +115,13 @@ function mockOrderModel(ordersArray) {
 
 describe('Subscription Expiration in Admin Orders and Customer My Orders', () => {
 
-  // ── 1. Active subscription whose end date is today becomes Expired (even if Accepted) ──
-  it('1 - An active subscription whose end date is today becomes Expired, even if its status is Accepted', async () => {
+  // ── 1. Active subscription on End Date remains active until final delivery completed ──
+  it('1 - An active subscription whose end date is today remains active until final delivery completed', async () => {
     // Current date in Vancouver is 2026-10-20
     const today = new Date('2026-10-20T19:00:00Z'); // Tuesday Oct 20 Vancouver time
     assert.equal(formatDateKey(today), '2026-10-20');
 
+    // Before final delivery completed: remains ACCEPTED
     const order = makeOrder({
       orderId: '26101500006',
       status: 'ACCEPTED',
@@ -132,36 +133,45 @@ describe('Subscription Expiration in Admin Orders and Customer My Orders', () =>
     const Order = mockOrderModel([order]);
     const expiredCount = await expireSubscriptionOrders(Order, { now: today });
 
-    assert.equal(expiredCount, 1);
-    assert.equal(order.status, 'EXPIRED', 'Order status must be updated to EXPIRED');
-    assert.equal(order.items[0].deliveryStatus, 'EXPIRED');
+    assert.equal(expiredCount, 0, 'Must NOT expire on end date before delivery completed');
+    assert.equal(order.status, 'ACCEPTED', 'Order status must remain ACCEPTED');
 
     // Also verify in-memory delivery status resolver
-    const resolved = resolveDeliveryStatus(makeOrder({
-      status: 'ACCEPTED',
-      subscriptionEndDate: new Date('2026-10-20T12:00:00Z')
-    }), today);
-    assert.equal(resolved, 'EXPIRED');
+    const resolved = resolveDeliveryStatus(order, today);
+    assert.equal(resolved, 'ACCEPTED');
+
+    // Once final delivery on end date is completed and marked DELIVERED: becomes EXPIRED
+    order.status = 'DELIVERED';
+    order.deliveryStatusDate = today;
+    order.items[0].deliveryStatus = 'DELIVERED';
+
+    const expiredAfterDelivery = await expireSubscriptionOrders(Order, { now: today });
+    assert.equal(expiredAfterDelivery, 1, 'Expires once final delivery is completed on end date');
+    assert.equal(order.status, 'EXPIRED');
+
+    const resolvedAfterDelivered = resolveDeliveryStatus(order, today);
+    assert.equal(resolvedAfterDelivered, 'EXPIRED');
   });
 
-  // ── 2. Active subscription whose end date is in the past becomes Expired ───────────────
-  it('2 - An active subscription whose end date is in the past becomes Expired', async () => {
+  // ── 2. Active subscription whose end date is in the past becomes Expired when delivered ─
+  it('2 - An active subscription whose end date is in the past becomes Expired when delivered', async () => {
     // Current date in Vancouver is 2026-10-23 (3 days after end date of 2026-10-20)
     const now = new Date('2026-10-23T16:00:00Z');
     assert.equal(formatDateKey(now), '2026-10-23');
 
     const order = makeOrder({
       orderId: '26101500006',
-      status: 'ACCEPTED',
+      status: 'DELIVERED',
       subscriptionStartDate: new Date('2026-10-12T12:00:00Z'),
-      subscriptionEndDate: new Date('2026-10-20T12:00:00Z')
+      subscriptionEndDate: new Date('2026-10-20T12:00:00Z'),
+      deliveryStatusDate: new Date('2026-10-20T12:00:00Z')
     });
 
     const Order = mockOrderModel([order]);
     const expiredCount = await expireSubscriptionOrders(Order, { now });
 
     assert.equal(expiredCount, 1);
-    assert.equal(order.status, 'EXPIRED', 'Past subscription must be persisted as EXPIRED');
+    assert.equal(order.status, 'EXPIRED', 'Past delivered subscription must be persisted as EXPIRED');
 
     const serialized = withCurrentDeliveryStatus(order, now);
     assert.equal(serialized.status, 'EXPIRED');

@@ -17,6 +17,10 @@ function toVancouverDateTime(dateValue) {
     if (DATE_ONLY_PATTERN.test(trimmed)) {
       return DateTime.fromISO(trimmed, { zone: BUSINESS_TIMEZONE }).set({ hour: 12, minute: 0, second: 0, millisecond: 0 });
     }
+    const isoMidnightMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})T(?:00:00:00|07:00:00|08:00:00)(?:\.000)?(?:[zZ]|[+-]00:?00)?$/);
+    if (isoMidnightMatch) {
+      return DateTime.fromISO(isoMidnightMatch[1], { zone: BUSINESS_TIMEZONE }).set({ hour: 12, minute: 0, second: 0, millisecond: 0 });
+    }
     const isoDateOnlyMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
     if (isoDateOnlyMatch && !/[zZ]|[+-]\d{2}/.test(trimmed)) {
       return DateTime.fromISO(isoDateOnlyMatch[1], { zone: BUSINESS_TIMEZONE }).set({ hour: 12, minute: 0, second: 0, millisecond: 0 });
@@ -25,6 +29,19 @@ function toVancouverDateTime(dateValue) {
     if (dt.isValid) return dt;
   }
   if (dateValue instanceof Date) {
+    if (!Number.isNaN(dateValue.getTime())) {
+      // If Date object represents local midnight on the host machine
+      if (dateValue.getHours() === 0 && dateValue.getMinutes() === 0 && dateValue.getSeconds() === 0 && dateValue.getMilliseconds() === 0) {
+        const localKey = `${dateValue.getFullYear()}-${pad(dateValue.getMonth() + 1)}-${pad(dateValue.getDate())}`;
+        return DateTime.fromISO(localKey, { zone: BUSINESS_TIMEZONE }).set({ hour: 12, minute: 0, second: 0, millisecond: 0 });
+      }
+      // If Date object represents UTC midnight or Pacific midnight boundary (PDT 07:00 or PST 08:00 UTC)
+      const iso = dateValue.toISOString();
+      const midnightMatch = iso.match(/^(\d{4}-\d{2}-\d{2})T(?:00:00:00|07:00:00|08:00:00)(?:\.000)?Z$/);
+      if (midnightMatch) {
+        return DateTime.fromISO(midnightMatch[1], { zone: BUSINESS_TIMEZONE }).set({ hour: 12, minute: 0, second: 0, millisecond: 0 });
+      }
+    }
     return DateTime.fromJSDate(dateValue).setZone(BUSINESS_TIMEZONE);
   }
   return DateTime.fromJSDate(new Date(dateValue)).setZone(BUSINESS_TIMEZONE);

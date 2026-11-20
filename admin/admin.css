@@ -999,17 +999,188 @@ th {
 .badge.cancelled { background: #fbe8e8; color: #8e322d; }
 .badge.expired { background: #fbe8e8; color: #b91c1c; font-weight: 700; }
 .order-status-select[data-current-status="EXPIRED"] { color: #b91c1c; font-weight: 700; border-color: #f87171; }
-.row-warning {
-  background: #fff1a8;
+/* ==========================================================================
+   Admin Orders Table Row Colors (Permanent, High-Specificity, Priority-Ordered)
+   Priority:
+   1. Active Break: Light blue (#e0f2fe)
+   2. Expired: Muted dark red (#e57373)
+   3. Expiring soon: Yellow (#fde68a)
+   4. Normal: Default table background
+   ========================================================================== */
+
+/* 3. Expiring soon: Yellow (2 days before End Date & End Date before delivery) */
+#ordersTable tr.row-warning,
+#ordersTable tr.order-row-warning,
+#ordersTable tr.row-warning > td,
+#ordersTable tr.order-row-warning > td,
+#ordersTable tr.row-warning td,
+#ordersTable tr.order-row-warning td,
+#ordersTable table tbody tr.row-warning,
+#ordersTable table tbody tr.order-row-warning,
+#ordersTable table tbody tr.row-warning > td,
+#ordersTable table tbody tr.order-row-warning > td,
+#ordersTable table tbody tr.row-warning td,
+#ordersTable table tbody tr.order-row-warning td,
+#ordersTable tbody tr.row-warning,
+#ordersTable tbody tr.order-row-warning,
+#ordersTable tbody tr.row-warning > td,
+#ordersTable tbody tr.order-row-warning > td,
+#ordersTable tbody tr.row-warning td,
+#ordersTable tbody tr.order-row-warning td,
+tr.row-warning,
+tr.order-row-warning,
+tr.row-warning > td,
+tr.order-row-warning > td,
+tr.row-warning td,
+tr.order-row-warning td,
+.row-warning,
+.order-row-warning,
+.row-warning > td,
+.order-row-warning > td,
+.row-warning td,
+.order-row-warning td {
+  background-color: #fde68a !important;
+  color: var(--ink, #22140d);
 }
-.row-expired {
-  background: #f4c7c3;
+
+#ordersTable tr.row-warning:hover,
+#ordersTable tr.order-row-warning:hover,
+#ordersTable tr.row-warning:hover > td,
+#ordersTable tr.order-row-warning:hover > td,
+#ordersTable tr.row-warning:hover td,
+#ordersTable tr.order-row-warning:hover td,
+#ordersTable table tbody tr.row-warning:hover,
+#ordersTable table tbody tr.order-row-warning:hover,
+#ordersTable table tbody tr.row-warning:hover > td,
+#ordersTable table tbody tr.order-row-warning:hover > td,
+#ordersTable table tbody tr.row-warning:hover td,
+#ordersTable table tbody tr.order-row-warning:hover td,
+#ordersTable tbody tr.row-warning:hover,
+#ordersTable tbody tr.order-row-warning:hover,
+#ordersTable tbody tr.row-warning:hover > td,
+#ordersTable tbody tr.order-row-warning:hover > td,
+#ordersTable tbody tr.row-warning:hover td,
+#ordersTable tbody tr.order-row-warning:hover td,
+tr.row-warning:hover,
+tr.order-row-warning:hover,
+tr.row-warning:hover > td,
+tr.order-row-warning:hover > td,
+tr.row-warning:hover td,
+tr.order-row-warning:hover td,
+.row-warning:hover,
+.order-row-warning:hover,
+.row-warning:hover > td,
+.order-row-warning:hover > td,
+.row-warning:hover td,
+.order-row-warning:hover td {
+  background-color: #fcd34d !important;
 }
-#ordersTable tbody tr.row-warning > td {
-  background: yellow;
+
+/* 2. Expired: Muted dark red (after final delivery completion) */
+#ordersTable tr.row-expired,
+#ordersTable tr.order-row-expired,
+#ordersTable tr.row-expired > td,
+#ordersTable tr.order-row-expired > td,
+#ordersTable tr.row-expired td,
+#ordersTable tr.order-row-expired td,
+#ordersTable table tbody tr.row-expired,
+#ordersTable table tbody tr.order-row-expired,
+#ordersTable table tbody tr.row-expired > td,
+#ordersTable table tbody tr.order-row-expired > td,
+#ordersTable table tbody tr.row-expired td,
+#ordersTable table tbody tr.order-row-expired td,
+#ordersTable tbody tr.row-expired,
+#ordersTable tbody tr.order-row-expired,
+#ordersTable tbody tr.row-expired > td,
+#ordersTable tbody tr.order-row-expired > td,
+#ordersTable tbody tr.row-expired td,
+#ordersTable tbody tr.order-row-expired td,
+tr.row-expired,
+tr.order-row-expired,
+tr.row-expired > td,
+tr.order-row-expired > td,
+tr.row-expired td,
+tr.order-row-expired td,
+.row-expired,
+.order-row-expired,
+.row-expired > td,
+.order-row-expired > td,
+.row-expired td,
+.order-row-expired td {
+  background-color: #e57373 !important;
+  color: #1a1a1a !important;
 }
-#ordersTable tbody tr.row-expired > td {
-  background: red;
+
+#ordersTable tr.row-expired:hover,
+#ordersTable tr.order-row-expired:hover,
+#ordersTable tr.row-expired:hover > td,
+#ordersTable tr.order-row-expired:hover > td,
+#ordersTable tr.row-expired:hover td,
+#ordersTable tr.order-row-expired:hover td,
+#ordersTable table tbody tr.row-expired:hover,
+#ordersTable table tbody tr.order-row-expired:hover,
+#ordersTable table tbody tr.row-expired:hover > td,
+#ordersTable table tbody tr.order-row-expired:hover > td,
+#ordersTable table tbody tr.row-expired:hover td,
+#ordersTable table tbody tr.order-row-expired:hover td,
+#ordersTable tbody tr.row-expired:hover,
+#ordersTable tbody tr.order-row-expired:hover,
+#ordersTable tbody tr.row-expired:hover > td,
+#ordersTable tbody tr.order-row-expired:hover > td,
+#ordersTable tbody tr.row-expired:hover td,
+#ordersTable tbody tr.order-row-expired:hover td,
+tr.row-expired:hover,
+tr.order-row-expired:hover,
+tr.row-expired:hover > td,
+tr.order-row-expired:hover > td,
+tr.row-expired:hover td,
+tr.order-row-expired:hover td,
+.row-expired:hover,
+.order-row-expired:hover,
+.row-expired:hover > td,
+.order-row-expired:hover > td,
+.row-expired:hover td,
+.order-row-expired:hover td {
+  background-color: #ef5350 !important;
+  color: #1a1a1a !important;
+}
+
+/* 1. Active Break: Light blue (Top Priority) */
+#ordersTable tr.order-row-break,
+#ordersTable tr.order-row-break > td,
+#ordersTable tr.order-row-break td,
+#ordersTable table tbody tr.order-row-break,
+#ordersTable table tbody tr.order-row-break > td,
+#ordersTable table tbody tr.order-row-break td,
+#ordersTable tbody tr.order-row-break,
+#ordersTable tbody tr.order-row-break > td,
+#ordersTable tbody tr.order-row-break td,
+tr.order-row-break,
+tr.order-row-break > td,
+tr.order-row-break td,
+.order-row-break,
+.order-row-break > td,
+.order-row-break td {
+  background-color: #e0f2fe !important;
+  color: var(--ink, #22140d);
+}
+
+#ordersTable tr.order-row-break:hover,
+#ordersTable tr.order-row-break:hover > td,
+#ordersTable tr.order-row-break:hover td,
+#ordersTable table tbody tr.order-row-break:hover,
+#ordersTable table tbody tr.order-row-break:hover > td,
+#ordersTable table tbody tr.order-row-break:hover td,
+#ordersTable tbody tr.order-row-break:hover,
+#ordersTable tbody tr.order-row-break:hover > td,
+#ordersTable tbody tr.order-row-break:hover td,
+tr.order-row-break:hover,
+tr.order-row-break:hover > td,
+tr.order-row-break:hover td,
+.order-row-break:hover,
+.order-row-break:hover > td,
+.order-row-break:hover td {
+  background-color: #bae6fd !important;
 }
 .tiffin-end-date-cell {
   display: flex;
@@ -1207,6 +1378,46 @@ th {
   padding: 5px 8px;
   cursor: pointer;
   font-size: 11px;
+}
+
+.order-ranking-editor {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-width: 90px;
+}
+.order-ranking-editor .saved-ranking {
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--ink);
+  min-width: 14px;
+  text-align: center;
+}
+.order-ranking-input {
+  width: 48px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 6px;
+  background: white;
+  color: var(--ink);
+  font-size: 11px;
+}
+.order-ranking-save {
+  border: 0;
+  border-radius: 8px;
+  background: var(--green);
+  color: white;
+  padding: 5px 8px;
+  cursor: pointer;
+  font-size: 11px;
+}
+.order-ranking-save:hover {
+  background: var(--green-hover, #1f6e43);
+}
+.order-ranking-save:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 .order-status-select {
   border: 1px solid var(--border);
@@ -2493,4 +2704,54 @@ th {
   background: #fbe8e8;
   color: #8e322d;
 }
+
+/* ==========================================================================
+   Break Feature Styles
+   ========================================================================== */
+tr.order-row-break,
+tr.order-row-break > td,
+#ordersTable tbody tr.order-row-break,
+#ordersTable tbody tr.order-row-break > td {
+  background-color: #e0f2fe !important;
+}
+
+tr.order-row-break:hover,
+tr.order-row-break:hover > td,
+#ordersTable tbody tr.order-row-break:hover,
+#ordersTable tbody tr.order-row-break:hover > td {
+  background-color: #bae6fd !important;
+}
+
+.badge.break {
+  background-color: #0284c7;
+  color: #ffffff;
+}
+
+.order-status-select[data-current-status="BREAK"],
+.tiffin-status-select[data-current-status="BREAK"] {
+  color: #0369a1;
+  font-weight: 700;
+  border-color: #38bdf8;
+}
+
+.break-date-indicator {
+  display: inline-block;
+  margin-top: 0.25rem;
+  padding: 0.12rem 0.4rem;
+  background-color: #e0f2fe;
+  border: 1px solid #7dd3fc;
+  border-radius: 4px;
+  font-size: 0.72rem;
+  color: #0369a1;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  letter-spacing: -0.01em;
+  box-sizing: border-box;
+}
+
+.break-date-modal .modal-shell {
+  width: min(480px, 100%);
+}
+
 

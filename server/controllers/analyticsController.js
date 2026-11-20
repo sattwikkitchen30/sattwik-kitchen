@@ -496,7 +496,7 @@ async function tiffinPreparation(req, res) {
     endDate: { $gte: endLimit }
   }).populate(
     'orderId',
-    'fulfillment type tiffinItems tiffinItemsCustomized tiffinPlan items status subscriptionStartDate subscriptionEndDate deliveryStatusDate acceptedAt outForDeliveryAt deliveredAt'
+    'fulfillment type tiffinItems tiffinItemsCustomized tiffinPlan items status subscriptionStartDate subscriptionEndDate deliveryStatusDate acceptedAt outForDeliveryAt deliveredAt breakStartDate breakEndDate'
   ).lean();
 
   const directOrders = (mongoose.connection?.readyState === 1 || Order.find !== mongoose.Model.find)

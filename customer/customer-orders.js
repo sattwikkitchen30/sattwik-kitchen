@@ -42,7 +42,8 @@ function statusLabel(status) {
     OUT_FOR_DELIVERY: 'Out for Delivery',
     DELIVERED: 'Delivered',
     CANCELLED: 'Cancelled',
-    EXPIRED: 'Expired'
+    EXPIRED: 'Expired',
+    BREAK: 'On Break'
   })[status] || String(status || '').replaceAll('_', ' ');
 }
 

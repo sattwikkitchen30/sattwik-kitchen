@@ -77,7 +77,11 @@ function deliveryStatusLabel(status) {
 function orderCard(order) {
   const next = { ACCEPTED: 'OUT_FOR_DELIVERY', OUT_FOR_DELIVERY: 'DELIVERED' }[order.status];
   const actionText = { OUT_FOR_DELIVERY: 'Start Delivery', DELIVERED: 'Mark as Delivered' }[next];
-  const customer = order.customer || {};
+  const customer = order.customer || order.customerSnapshot || {};
+  const customerName = [customer.firstName, customer.lastName].filter(Boolean).join(' ').trim() || customer.name || 'Customer';
+  const customerPhone = customer.phone ? escapeHtml(customer.phone) : '';
+  const customerEmail = customer.email ? escapeHtml(customer.email) : '';
+  const orderId = order.orderId ? escapeHtml(order.orderId) : escapeHtml(order._id || '');
   const activeLabel = ['ACCEPTED', 'OUT_FOR_DELIVERY'].includes(order.status) ? '<strong class="active-delivery-label">MY ACTIVE DELIVERY</strong>' : '';
   const acceptedTime = order.acceptedAt ? `<div><strong>Accepted</strong><br>${new Date(order.acceptedAt).toLocaleString('en-US', { timeZone: 'America/Vancouver' })}</div>` : '';
   const terminal = ['DELIVERED', 'CANCELLED'].includes(order.status) || Boolean(order.firstDeliveredAt || order.deliveredAt);
@@ -89,7 +93,9 @@ function orderCard(order) {
     : (!hasValidPhone ? 'Customer phone number is missing or invalid' : 'Send WhatsApp delivery confirmation to customer');
   const notifiedText = order.lastNotifiedAt ? ('Notified ' + new Date(order.lastNotifiedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Vancouver' })) : '';
   const notifiedBadge = notifiedText ? ('<span class="notified-badge" title="' + escapeHtml(notifiedText) + '">✓ ' + escapeHtml(notifiedText) + '</span>') : '';
-  return `<article class="delivery-order assigned-delivery" data-delivery-order="${escapeHtml(order._id)}">${activeLabel}<div class="delivery-order-head"><div><h2>${escapeHtml(order.orderId)}</h2><p>${escapeHtml(`${customer.firstName || ''} ${customer.lastName || ''}`.trim())} • ${escapeHtml(customer.phone || '')}<br>${escapeHtml(customer.email || '')}</p></div><strong class="delivery-order-total">${money(order.totalAmount)}</strong></div><div class="delivery-details"><div><strong>Address</strong><br>${escapeHtml(customer.address || customer.area || order.deliveryAddress || 'Not provided')}</div><div><strong>Current status</strong><br>${escapeHtml(deliveryStatusLabel(order.status))}</div>${acceptedTime}<div class="delivery-items"><strong>Delivery products</strong>${(order.items || []).filter((item) => item.fulfillment === 'delivery').map((item) => `<span>${escapeHtml(item.productName)} × ${Number(item.quantity) || 0}</span>`).join('')}</div></div><div class="delivery-action"><button data-order-id="${escapeHtml(order._id)}" data-next-status="${escapeHtml(next || '')}" ${next ? '' : 'disabled'}>${escapeHtml(actionText || 'Complete')}</button><button type="button" class="delivery-button notify-button" data-notify-order="${escapeHtml(order._id)}" ${canNotify ? '' : 'disabled'} title="${escapeHtml(notifyTooltip)}">Notify</button><button type="button" data-cancel-delivery="${escapeHtml(order._id)}" ${terminal ? 'disabled' : ''}>Cancel Order</button>${notifiedBadge}</div></article>`;
+  const phoneHtml = customerPhone ? `<div class="delivery-customer-phone">${customerPhone}</div>` : '';
+  const emailHtml = customerEmail ? `<div class="delivery-customer-email"><a href="mailto:${customerEmail}">${customerEmail}</a></div>` : '';
+  return `<article class="delivery-order assigned-delivery" data-delivery-order="${escapeHtml(order._id)}">${activeLabel}<div class="delivery-order-head"><div class="delivery-customer-info"><h2 class="delivery-customer-name">${escapeHtml(customerName)}</h2>${phoneHtml}${emailHtml}<div class="delivery-order-id">Order ID: ${orderId}</div></div></div><div class="delivery-details"><div><strong>Address</strong><br>${escapeHtml(customer.address || customer.area || order.deliveryAddress || 'Not provided')}</div><div><strong>Current status</strong><br>${escapeHtml(deliveryStatusLabel(order.status))}</div>${acceptedTime}<div class="delivery-items"><strong>Delivery products</strong>${(order.items || []).filter((item) => item.fulfillment === 'delivery').map((item) => `<span>${escapeHtml(item.productName)} × ${Number(item.quantity) || 0}</span>`).join('')}</div></div><div class="delivery-action"><button data-order-id="${escapeHtml(order._id)}" data-next-status="${escapeHtml(next || '')}" ${next ? '' : 'disabled'}>${escapeHtml(actionText || 'Complete')}</button><button type="button" class="delivery-button notify-button" data-notify-order="${escapeHtml(order._id)}" ${canNotify ? '' : 'disabled'} title="${escapeHtml(notifyTooltip)}">Notify</button><button type="button" data-cancel-delivery="${escapeHtml(order._id)}" ${terminal ? 'disabled' : ''}>Cancel Order</button>${notifiedBadge}</div></article>`;
 }
 
 async function loadDeliveryOrders() {
@@ -131,6 +137,10 @@ async function loadDeliveryOrders() {
         const res = await deliveryApi('/delivery-orders/' + orderId + '/notify', { method: 'POST' });
         if (res && res.lastNotifiedAt) {
           order.lastNotifiedAt = res.lastNotifiedAt;
+        }
+        const card = document.querySelector(`[data-delivery-order="${orderId}"]`);
+        if (card && card.parentElement) {
+          card.parentElement.appendChild(card);
         }
         await loadDeliveryOrders();
       } catch (err) {

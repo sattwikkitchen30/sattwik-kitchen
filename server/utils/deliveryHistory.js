@@ -44,6 +44,11 @@ async function recordDeliveryHistory(order, deliveredAt) {
     return { error: 'Delivery member not assigned' };
   }
   
+  // Skip recording if database is not connected (e.g., in unit tests)
+  if (!mongoose.connection || mongoose.connection.readyState !== 1) {
+    return { skipped: true, reason: 'Database not connected' };
+  }
+
   // Skip recording if deliveryMemberId is not a valid ObjectId (e.g., in tests)
   try {
     if (typeof order.deliveryMemberId === 'string' && !mongoose.Types.ObjectId.isValid(order.deliveryMemberId)) {

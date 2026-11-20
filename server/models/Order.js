@@ -6,7 +6,7 @@ const itemSchema = new mongoose.Schema({
   productName: { type: String, required: true },
   category: { type: String, default: 'General' },
   fulfillment: { type: String, enum: ['pickup', 'delivery'], default: 'pickup' },
-  deliveryStatus: { type: String, enum: ['PENDING', 'ACCEPTED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED', 'EXPIRED'], default: null },
+  deliveryStatus: { type: String, enum: ['PENDING', 'ACCEPTED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED', 'EXPIRED', 'BREAK'], default: null },
   priceAtPurchase: { type: Number, required: true, min: 0 },
   quantity: { type: Number, required: true, min: 1 },
   subtotal: { type: Number, required: true, min: 0 }
@@ -39,6 +39,7 @@ const paymentSchema = new mongoose.Schema({
   paymentDate: { type: Date, required: true },
   method: { type: String, required: true, enum: ['Cash', 'E-transfer', 'Other'] },
   notes: { type: String, default: '' },
+  fulfillment: { type: String, enum: ['delivery', 'pickup', 'combined'], default: 'delivery' },
   createdAt: { type: Date, default: Date.now }
 }, { _id: true });
 
@@ -99,9 +100,12 @@ const orderSchema = new mongoose.Schema({
     default: []
   },
   totalAmount: { type: Number, required: true, min: 0 },
+  deliveryAmount: { type: Number, default: null },
+  pickupAmount: { type: Number, default: null },
   payments: { type: [paymentSchema], default: [] },
   deliveryAddress: { type: String, default: '' },
   deliveryMemberId: { type: mongoose.Schema.Types.ObjectId, ref: 'DeliveryMember', default: null },
+  deliveryRanking: { type: Number, default: null, min: 1 },
   placedAt: { type: Date, default: Date.now },
   acceptedAt: { type: Date, default: null },
   outForDeliveryAt: { type: Date, default: null },
@@ -109,6 +113,9 @@ const orderSchema = new mongoose.Schema({
   firstDeliveredAt: { type: Date, default: null },
   cancelledAt: { type: Date, default: null },
   deliveryStatusDate: { type: Date, default: null },
+  finalDeliveryCompleted: { type: Boolean, default: false },
+  breakStartDate: { type: Date, default: null },
+  breakEndDate: { type: Date, default: null },
   status: { type: String, enum: ORDER_STATUSES, default: 'pending' },
   isDemo: { type: Boolean, default: false }
 }, { timestamps: true });
@@ -116,6 +123,17 @@ const orderSchema = new mongoose.Schema({
 orderSchema.index(
   { customer: 1, type: 1, 'tiffinPlan.packageType': 1, 'tiffinPlan.size': 1, subscriptionStartDate: 1 },
   { unique: true, sparse: true, partialFilterExpression: { type: 'tiffin' } }
+);
+orderSchema.index(
+  { deliveryMemberId: 1, deliveryRanking: 1 },
+  {
+    unique: true,
+    sparse: true,
+    partialFilterExpression: {
+      deliveryMemberId: { $exists: true, $type: 'objectId' },
+      deliveryRanking: { $type: 'number' }
+    }
+  }
 );
 
 orderSchema.pre('validate', async function () {
@@ -134,6 +152,27 @@ orderSchema.pre('validate', async function () {
     });
     const deliveryCount = this.items.filter((item) => item.fulfillment === 'delivery').length;
     this.fulfillment = deliveryCount === 0 ? 'pickup' : (deliveryCount === this.items.length ? 'delivery' : 'mixed');
+
+    if (this.fulfillment === 'mixed') {
+      if (this.deliveryAmount === null || this.deliveryAmount === undefined) {
+        const delItems = this.items.filter((item) => item.fulfillment === 'delivery');
+        const delTotal = delItems.reduce((sum, item) => sum + (item.subtotal || 0), 0);
+        this.deliveryAmount = Math.round((delTotal + Number.EPSILON) * 100) / 100;
+      }
+      if (this.pickupAmount === null || this.pickupAmount === undefined) {
+        const picItems = this.items.filter((item) => item.fulfillment === 'pickup');
+        const picTotal = picItems.reduce((sum, item) => sum + (item.subtotal || 0), 0);
+        this.pickupAmount = Math.round((picTotal + Number.EPSILON) * 100) / 100;
+      }
+    } else if (this.fulfillment === 'delivery') {
+      if (this.deliveryAmount === null || this.deliveryAmount === undefined) {
+        this.deliveryAmount = this.totalAmount ?? null;
+      }
+    } else if (this.fulfillment === 'pickup') {
+      if (this.pickupAmount === null || this.pickupAmount === undefined) {
+        this.pickupAmount = this.totalAmount ?? null;
+      }
+    }
   }
 
   if (!this.orderId) {

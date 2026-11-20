@@ -6,14 +6,14 @@ const TiffinSubscription = require('../models/TiffinSubscription');
 const { TIFFIN_PRICES, tiffinDisplayName, ORDER_STATUSES } = require('../utils/constants');
 const { emitOrderUpdate } = require('../utils/orderEvents');
 const { parseDateInput, formatDateKey, addDays, startOfDay, getSubscriptionServiceDates } = require('../utils/tiffinPreparation');
-const { getOrderServiceDates, getCurrentServiceDate, resolveDeliveryStatus, applyDeliveryStatus, withCurrentDeliveryStatus } = require('../utils/deliveryStatus');
+const { getOrderServiceDates, getCurrentServiceDate, resolveDeliveryStatus, applyDeliveryStatus, withCurrentDeliveryStatus, isOrderOnBreak } = require('../utils/deliveryStatus');
 const { PREPARATION_TYPES, TIFFIN_PREPARATION_ITEMS, TIFFIN_PREP_KEY_MAP, getTiffinPreparationType, buildDefaultTiffinItems, buildOrderTiffinItems, getLegacyOrderTiffinItems, isDeliveryTiffinOrder, resolvePackageMeta } = require('../utils/tiffinItems');
 const DeliveryPlan = require('../models/DeliveryPlan');
 const { extractDeliveryCatalogItems, resolveDeliveryCatalogSelection, normalizeItemKey, getCanonicalIdentity, resolveCustomItem } = require('../utils/deliveryCatalogItems');
 const { getOrderCustomer } = require('../utils/orderCustomer');
 const { normalizeStatus, transitionOrderStatus } = require('../utils/orderStatus');
 const { parseDateOnly } = require('../utils/dateFilter');
-const { expireSubscriptionOrders } = require('../utils/dailyDeliveryReset');
+const { expireSubscriptionOrders, resetBreakOrders } = require('../utils/dailyDeliveryReset');
 const { getEffectiveOrderComments, migrateLegacyFeedbackToComments, validateCommentText } = require('../utils/orderComments');
 
 function extractOrderFulfillment(orderItems = []) {
@@ -22,6 +22,73 @@ function extractOrderFulfillment(orderItems = []) {
   if (deliveryCount === 0) return 'pickup';
   if (deliveryCount === orderItems.length) return 'delivery';
   return 'mixed';
+}
+
+function getOrderFulfillmentAmount(order, fulfillment) {
+  if (!order) return 0;
+  const normFulfillment = String(fulfillment || '').toLowerCase();
+  if (normFulfillment === 'delivery') {
+    if (order.deliveryAmount !== null && order.deliveryAmount !== undefined) {
+      return Number(order.deliveryAmount);
+    }
+    if (order.fulfillment === 'delivery') {
+      return Number(order.totalAmount ?? order.tiffinPlan?.price ?? 0);
+    }
+    if (order.fulfillment === 'mixed') {
+      const deliveryItems = (order.items || []).filter((item) => item.fulfillment === 'delivery');
+      const delItemTotal = deliveryItems.reduce((sum, item) => sum + (item.subtotal || 0), 0);
+      if (delItemTotal > 0) return Math.round((delItemTotal + Number.EPSILON) * 100) / 100;
+      if (order.tiffinPlan?.price) return Number(order.tiffinPlan.price);
+    }
+    return Number(order.totalAmount || 0);
+  }
+  if (normFulfillment === 'pickup') {
+    if (order.pickupAmount !== null && order.pickupAmount !== undefined) {
+      return Number(order.pickupAmount);
+    }
+    if (order.fulfillment === 'pickup') {
+      return Number(order.totalAmount || 0);
+    }
+    if (order.fulfillment === 'mixed') {
+      const pickupItems = (order.items || []).filter((item) => item.fulfillment === 'pickup');
+      const pickupItemTotal = pickupItems.reduce((sum, item) => sum + (item.subtotal || 0), 0);
+      if (pickupItemTotal > 0) return Math.round((pickupItemTotal + Number.EPSILON) * 100) / 100;
+      const delAmount = getOrderFulfillmentAmount(order, 'delivery');
+      if (typeof order.totalAmount === 'number' && order.totalAmount > delAmount) {
+        return Math.round((order.totalAmount - delAmount + Number.EPSILON) * 100) / 100;
+      }
+    }
+    return Number(order.totalAmount || 0);
+  }
+  return Number(order.totalAmount || 0);
+}
+
+async function migrateMixedOrderAmounts(OrderModel) {
+  try {
+    const mixedOrders = await OrderModel.find({
+      fulfillment: 'mixed',
+      $or: [
+        { deliveryAmount: null },
+        { pickupAmount: null },
+        { deliveryAmount: { $exists: false } },
+        { pickupAmount: { $exists: false } }
+      ]
+    });
+    for (const order of mixedOrders) {
+      const delItems = (order.items || []).filter((item) => item.fulfillment === 'delivery');
+      const picItems = (order.items || []).filter((item) => item.fulfillment === 'pickup');
+      const delTotal = delItems.reduce((sum, item) => sum + (item.subtotal || 0), 0);
+      const picTotal = picItems.reduce((sum, item) => sum + (item.subtotal || 0), 0);
+      const sum = Math.round((delTotal + picTotal + Number.EPSILON) * 100) / 100;
+      if (delTotal > 0 && picTotal > 0 && Math.abs(sum - (order.totalAmount || 0)) < 0.01) {
+        order.deliveryAmount = delTotal;
+        order.pickupAmount = picTotal;
+        await order.save();
+      }
+    }
+  } catch (err) {
+    console.error('Failed to migrate mixed order amounts:', err);
+  }
 }
 
 function parseOrderDate(value) {
@@ -752,6 +819,8 @@ async function createManualOrder(req, res) {
 
 async function listOrders(req, res) {
   try { await expireSubscriptionOrders(Order, { now: new Date(), app: req.app }); } catch (e) { /* ignore */ }
+  try { await resetBreakOrders(Order, { now: new Date(), app: req.app }); } catch (e) { /* ignore */ }
+  try { await migrateMixedOrderAmounts(Order); } catch (e) { /* ignore */ }
   const { status, type, area, search, sort = '-createdAt', page = 1, limit = 50, from, to, createdFrom, createdTo, orderDate, fulfillment } = req.query;
   const fulfillmentFilter = String(fulfillment || '').toLowerCase();
   if (fulfillmentFilter && !['delivery', 'pickup'].includes(fulfillmentFilter)) {
@@ -953,10 +1022,40 @@ async function listOrders(req, res) {
   const fulfillmentProjection = fulfillmentFilter ? [
     {
       $set: {
-        _orderAmount: '$totalAmount',
+        _orderAmount: { $ifNull: ['$totalAmount', { $ifNull: ['$tiffinPlan.price', 0] }] },
         _allItemTotal: { $sum: { $map: { input: { $ifNull: ['$items', []] }, as: 'item', in: { $ifNull: ['$$item.subtotal', 0] } } } },
         _hasPickupItems: { $in: ['pickup', { $map: { input: { $ifNull: ['$items', []] }, as: 'item', in: '$$item.fulfillment' } }] },
-        _hasDeliveryItems: { $in: ['delivery', { $map: { input: { $ifNull: ['$items', []] }, as: 'item', in: '$$item.fulfillment' } }] }
+        _hasDeliveryItems: { $in: ['delivery', { $map: { input: { $ifNull: ['$items', []] }, as: 'item', in: '$$item.fulfillment' } }] },
+        _pickupItemTotal: {
+          $sum: {
+            $map: {
+              input: {
+                $filter: {
+                  input: { $ifNull: ['$items', []] },
+                  as: 'item',
+                  cond: { $eq: ['$$item.fulfillment', 'pickup'] }
+                }
+              },
+              as: 'item',
+              in: { $ifNull: ['$$item.subtotal', 0] }
+            }
+          }
+        },
+        _deliveryItemTotal: {
+          $sum: {
+            $map: {
+              input: {
+                $filter: {
+                  input: { $ifNull: ['$items', []] },
+                  as: 'item',
+                  cond: { $eq: ['$$item.fulfillment', 'delivery'] }
+                }
+              },
+              as: 'item',
+              in: { $ifNull: ['$$item.subtotal', 0] }
+            }
+          }
+        }
       }
     },
     {
@@ -973,6 +1072,7 @@ async function listOrders(req, res) {
     {
       $set: {
         orderAmount: '$_orderAmount',
+        combinedOrderTotal: '$_orderAmount',
         type: {
           $cond: [
             { $eq: [fulfillmentFilter, 'pickup'] },
@@ -999,17 +1099,16 @@ async function listOrders(req, res) {
           ]
         },
         totalAmount: {
-          $add: [
-            { $sum: '$items.subtotal' },
+          $cond: [
+            { $eq: ['$fulfillment', 'mixed'] },
             {
               $cond: [
-                fulfillmentFilter === 'pickup'
-                  ? { $or: [{ $eq: ['$_hasPickupItems', true] }, { $eq: ['$_hasDeliveryItems', false] }] }
-                  : { $and: [{ $eq: ['$_hasDeliveryItems', true] }, { $eq: ['$_hasPickupItems', false] }] },
-                { $max: [0, { $subtract: [{ $ifNull: ['$totalAmount', 0] }, '$_allItemTotal'] }] },
-                0
+                { $eq: [fulfillmentFilter, 'pickup'] },
+                { $ifNull: ['$pickupAmount', '$_pickupItemTotal'] },
+                { $ifNull: ['$deliveryAmount', '$_deliveryItemTotal'] }
               ]
-            }
+            },
+            '$_orderAmount'
           ]
         },
         customRequest: {
@@ -1023,7 +1122,7 @@ async function listOrders(req, res) {
         }
       }
     },
-    { $unset: ['_orderAmount', '_allItemTotal', '_hasPickupItems', '_hasDeliveryItems'] }
+    { $unset: ['_orderAmount', '_allItemTotal', '_hasPickupItems', '_hasDeliveryItems', '_pickupItemTotal', '_deliveryItemTotal'] }
   ] : [];
 
   pipeline.push({
@@ -1068,10 +1167,15 @@ async function listOrders(req, res) {
         customerDoc: resolvedCustomer,
         deliveryAddress: resolvedAddress,
         orderAmount: order.orderAmount ?? order.totalAmount,
+        combinedOrderTotal: order.combinedOrderTotal ?? order.orderAmount ?? order.totalAmount,
+        deliveryAmount: order.deliveryAmount,
+        pickupAmount: order.pickupAmount,
         pickupDate: formatDateKey(order.pickupDate),
         subscriptionStartDate: formatDateKey(deliveryStartDate),
         subscriptionEndDate: formatDateKey(order.subscriptionEndDate || derivedDeliveryDates?.endDate),
         deliveryStatusDate: formatDateKey(order.deliveryStatusDate),
+        breakStartDate: formatDateKey(order.breakStartDate),
+        breakEndDate: formatDateKey(order.breakEndDate),
         comments: getEffectiveOrderComments(order)
       };
     }),
@@ -1084,6 +1188,7 @@ async function listOrders(req, res) {
 
 async function getOrder(req, res) {
   try { await expireSubscriptionOrders(Order, { now: new Date(), app: req.app }); } catch (e) { /* ignore */ }
+  try { await resetBreakOrders(Order, { now: new Date(), app: req.app }); } catch (e) { /* ignore */ }
   const order = await Order.findById(req.params.id).populate('customer', 'firstName lastName phone email address area');
   if (!order) return res.status(404).json({ message: 'Order not found' });
   const responseOrder = order.toObject();
@@ -1096,6 +1201,8 @@ async function getOrder(req, res) {
   responseOrder.subscriptionStartDate = formatDateKey(order.subscriptionStartDate);
   responseOrder.subscriptionEndDate = formatDateKey(order.subscriptionEndDate);
   responseOrder.deliveryStatusDate = formatDateKey(order.deliveryStatusDate);
+  responseOrder.breakStartDate = formatDateKey(order.breakStartDate);
+  responseOrder.breakEndDate = formatDateKey(order.breakEndDate);
   // Normalize customerFeedback Map to plain object for the admin response
   if (responseOrder.customerFeedback instanceof Map) {
     responseOrder.customerFeedback = Object.fromEntries(responseOrder.customerFeedback);
@@ -1122,16 +1229,44 @@ async function updateAmount(req, res) {
   const fulfillmentScope = String(req.body?.fulfillment || '').toLowerCase();
   const roundedAmount = Math.round((amount + Number.EPSILON) * 100) / 100;
 
-  if (order.fulfillment === 'mixed' && ['pickup', 'delivery'].includes(fulfillmentScope)) {
-    const otherItems = (order.items || []).filter((item) => item.fulfillment !== fulfillmentScope);
-    const otherSubtotal = otherItems.reduce((sum, item) => sum + (item.subtotal || 0), 0);
-    order.totalAmount = Math.round((otherSubtotal + roundedAmount) * 100) / 100;
+  if (order.fulfillment === 'mixed') {
+    const currentDeliveryAmount = getOrderFulfillmentAmount(order, 'delivery');
+    const currentPickupAmount = getOrderFulfillmentAmount(order, 'pickup');
+
+    if (fulfillmentScope === 'delivery') {
+      order.deliveryAmount = roundedAmount;
+      order.pickupAmount = currentPickupAmount;
+      order.totalAmount = Math.round((roundedAmount + currentPickupAmount + Number.EPSILON) * 100) / 100;
+    } else if (fulfillmentScope === 'pickup') {
+      order.pickupAmount = roundedAmount;
+      order.deliveryAmount = currentDeliveryAmount;
+      order.totalAmount = Math.round((currentDeliveryAmount + roundedAmount + Number.EPSILON) * 100) / 100;
+    } else {
+      order.totalAmount = roundedAmount;
+    }
+  } else if (order.fulfillment === 'delivery') {
+    order.deliveryAmount = roundedAmount;
+    order.totalAmount = roundedAmount;
+  } else if (order.fulfillment === 'pickup') {
+    order.pickupAmount = roundedAmount;
+    order.totalAmount = roundedAmount;
   } else {
     order.totalAmount = roundedAmount;
   }
+
   await order.save();
   emitOrderUpdate(req.app, order);
-  return res.json({ message: 'Order amount updated successfully.', amount: order.totalAmount, order });
+  const responseAmount = fulfillmentScope === 'pickup'
+    ? (order.pickupAmount ?? order.totalAmount)
+    : (fulfillmentScope === 'delivery' ? (order.deliveryAmount ?? order.totalAmount) : order.totalAmount);
+  return res.json({
+    message: 'Order amount updated successfully.',
+    amount: responseAmount,
+    totalAmount: order.totalAmount,
+    deliveryAmount: order.deliveryAmount,
+    pickupAmount: order.pickupAmount,
+    order
+  });
 }
 
 async function updateTiffinItems(req, res) {
@@ -1500,7 +1635,12 @@ async function updateStatus(req, res) {
   if (fulfillmentScope && !['pickup', 'delivery'].includes(fulfillmentScope)) {
     return res.status(400).json({ message: 'Fulfillment must be pickup or delivery.' });
   }
-  const result = await transitionOrderStatus(Order, order, status, { fulfillment: fulfillmentScope || undefined, actor: 'admin' });
+  const result = await transitionOrderStatus(Order, order, status, {
+    fulfillment: fulfillmentScope || undefined,
+    actor: 'admin',
+    breakStartDate: req.body?.breakStartDate,
+    breakEndDate: req.body?.breakEndDate
+  });
   if (result.error) return res.status(result.error.status).json({ message: result.error.message });
   if (result.order.type === 'tiffin') {
     if (result.scope === 'delivery' && !result.cancellation && status === 'ACCEPTED') {
@@ -1513,6 +1653,79 @@ async function updateStatus(req, res) {
   const populated = await Order.findById(order._id).populate('customer', 'firstName lastName phone email address area').populate('deliveryMemberId', 'name phone email');
   emitOrderUpdate(req.app, populated);
   res.json({ message: `Order marked as ${status}`, order: populated });
+}
+
+async function setOrderBreak(req, res) {
+  const { breakStartDate, breakEndDate } = req.body || {};
+  if (!breakStartDate || !breakEndDate) {
+    return res.status(400).json({ message: 'Both Break From Date and Break To Date are required.' });
+  }
+  const startDate = parseDateInput(breakStartDate);
+  const endDate = parseDateInput(breakEndDate);
+  if (!startDate || !endDate) {
+    return res.status(400).json({ message: 'Invalid break date format.' });
+  }
+  const startKey = formatDateKey(startDate);
+  const endKey = formatDateKey(endDate);
+  if (endKey < startKey) {
+    return res.status(400).json({ message: 'Break To Date cannot be earlier than Break From Date.' });
+  }
+
+  const order = await Order.findById(req.params.id);
+  if (!order) return res.status(404).json({ message: 'Order not found' });
+
+  const hasDeliveryItems = (order.items || []).some((item) => item.fulfillment === 'delivery');
+  if (!hasDeliveryItems && order.fulfillment !== 'delivery' && order.type !== 'tiffin') {
+    return res.status(400).json({ message: 'Break is only available for delivery orders.' });
+  }
+
+  const result = await transitionOrderStatus(Order, order, 'BREAK', {
+    fulfillment: 'delivery',
+    actor: 'admin',
+    breakStartDate,
+    breakEndDate
+  });
+  if (result.error) return res.status(result.error.status).json({ message: result.error.message });
+
+  if (result.order.type === 'tiffin') {
+    await syncTiffinSubscriptionStatus(result.order);
+  }
+
+  const populated = await Order.findById(order._id)
+    .populate('customer', 'firstName lastName phone email address area')
+    .populate('deliveryMemberId', 'name phone email');
+  emitOrderUpdate(req.app, populated);
+  return res.json({
+    message: 'Order marked as BREAK',
+    breakStartDate: formatDateKey(populated.breakStartDate),
+    breakEndDate: formatDateKey(populated.breakEndDate),
+    order: populated
+  });
+}
+
+async function clearOrderBreak(req, res) {
+  const order = await Order.findById(req.params.id);
+  if (!order) return res.status(404).json({ message: 'Order not found' });
+
+  const result = await transitionOrderStatus(Order, order, 'ACCEPTED', {
+    fulfillment: 'delivery',
+    actor: 'admin'
+  });
+  if (result.error) return res.status(result.error.status).json({ message: result.error.message });
+
+  if (result.order.type === 'tiffin') {
+    await syncTiffinSubscriptionDates(result.order);
+    await syncTiffinSubscriptionStatus(result.order);
+  }
+
+  const populated = await Order.findById(order._id)
+    .populate('customer', 'firstName lastName phone email address area')
+    .populate('deliveryMemberId', 'name phone email');
+  emitOrderUpdate(req.app, populated);
+  return res.json({
+    message: 'Order marked as ACCEPTED',
+    order: populated
+  });
 }
 
 async function assignDeliveryMember(req, res) {
@@ -1535,11 +1748,44 @@ async function assignDeliveryMember(req, res) {
   
   const currentStatus = resolveDeliveryStatus(order);
   const currentServiceDate = getCurrentServiceDate(order);
-  if (['CANCELLED', 'DELIVERED'].includes(currentStatus)) {
-    return res.status(400).json({ message: 'Cannot assign a cancelled or delivered order' });
+  if (['CANCELLED', 'DELIVERED', 'BREAK'].includes(currentStatus) || order.status === 'BREAK') {
+    return res.status(400).json({ message: 'Cannot assign an order that is on break, cancelled, or delivered.' });
+  }
+
+  const previousMemberId = order.deliveryMemberId ? String(order.deliveryMemberId) : null;
+  const isMemberChanged = previousMemberId && previousMemberId !== String(deliveryMemberId);
+
+  let targetRanking = null;
+  if ('ranking' in (req.body || {})) {
+    const rawRanking = req.body.ranking;
+    if (rawRanking !== null && rawRanking !== '' && rawRanking !== undefined) {
+      const num = Number(rawRanking);
+      if (!Number.isInteger(num) || num < 1) {
+        return res.status(400).json({ message: 'Ranking must be a positive integer (1, 2, 3, etc.).' });
+      }
+      targetRanking = num;
+    }
+  } else if (!isMemberChanged && order.deliveryRanking !== null && order.deliveryRanking !== undefined && order.deliveryRanking !== '') {
+    targetRanking = Number(order.deliveryRanking);
+  }
+
+  if (targetRanking !== null) {
+    if (!mongoose.connection || mongoose.connection.readyState === 1 || Order.findOne !== mongoose.Model.findOne) {
+      const duplicate = await Order.findOne({
+        _id: { $ne: order._id },
+        deliveryMemberId,
+        deliveryRanking: targetRanking
+      });
+      if (duplicate) {
+        return res.status(400).json({
+          message: `Ranking number ${targetRanking} is already assigned to another order for this delivery member. Please choose a different ranking number.`
+        });
+      }
+    }
   }
 
   order.deliveryMemberId = deliveryMemberId;
+  order.deliveryRanking = targetRanking;
   const acceptingTiffin = order.type === 'tiffin' && (currentStatus === 'PENDING' || !currentStatus);
   if ((currentStatus === 'PENDING' || !currentStatus) && currentServiceDate) {
     applyDeliveryStatus(order, 'ACCEPTED');
@@ -1614,15 +1860,62 @@ async function updateTiffinEndDate(req, res) {
     order.subscriptionEndDate = parsedDate;
   }
 
+  if (!hasPickupDate) {
+    const now = new Date();
+    const todayKey = formatDateKey(now);
+    const newEndDateKey = formatDateKey(order.subscriptionEndDate);
+    const onBreak = isOrderOnBreak(order, now);
+
+    if (!onBreak) {
+      const DeliveryHistory = mongoose.models.DeliveryHistory || require('../models/DeliveryHistory');
+      let historyRecord = null;
+      try {
+        historyRecord = await DeliveryHistory.findOne({
+          $or: [{ order: order._id }, { orderId: order.orderId }],
+          deliveryDate: startOfDay(order.subscriptionEndDate)
+        });
+      } catch {
+        // ignore
+      }
+
+      const orderDeliveryKey = (order.deliveryStatusDate || order.deliveredAt)
+        ? formatDateKey(order.deliveryStatusDate || order.deliveredAt)
+        : null;
+      const finalDeliveryDoneForNewEnd = Boolean(historyRecord)
+        || (orderDeliveryKey === newEndDateKey && ['DELIVERED', 'EXPIRED'].includes(String(order.status).toUpperCase()) && order.finalDeliveryCompleted);
+
+      if (newEndDateKey && todayKey >= newEndDateKey && finalDeliveryDoneForNewEnd) {
+        order.status = 'EXPIRED';
+        order.finalDeliveryCompleted = true;
+        (order.items || []).forEach((item) => {
+          if (item.fulfillment === 'delivery') item.deliveryStatus = 'DELIVERED';
+        });
+      } else {
+        if (String(order.status).toUpperCase() === 'EXPIRED') {
+          order.status = 'ACCEPTED';
+          order.finalDeliveryCompleted = false;
+          (order.items || []).forEach((item) => {
+            if (item.fulfillment === 'delivery') item.deliveryStatus = 'ACCEPTED';
+          });
+        }
+      }
+    }
+  }
+
   await order.save();
 
   if (order.type === 'tiffin' && !hasPickupDate) {
+    const tiffinStatus = String(order.status).toUpperCase() === 'EXPIRED'
+      ? 'EXPIRED'
+      : (String(order.status).toUpperCase() === 'CANCELLED' ? 'CANCELLED' : 'ACTIVE');
     await TiffinSubscription.updateMany(
       { orderId: order._id },
       {
-        $set: hasStartDate
-          ? { startDate: order.subscriptionStartDate, endDate: order.subscriptionEndDate }
-          : { endDate: order.subscriptionEndDate }
+        $set: {
+          ...(hasStartDate ? { startDate: order.subscriptionStartDate } : {}),
+          endDate: order.subscriptionEndDate,
+          status: tiffinStatus
+        }
       }
     );
   }
@@ -1654,22 +1947,44 @@ async function getPayments(req, res) {
   const order = await Order.findById(req.params.id).populate('customer', 'firstName lastName');
   if (!order) return res.status(404).json({ message: 'Order not found.' });
 
-  const payments = (order.payments || []).map((payment) => ({
+  const requestedFulfillment = String(req.query.fulfillment || '').toLowerCase();
+  const isMixed = order.fulfillment === 'mixed';
+  const fulfillmentScope = isMixed && ['delivery', 'pickup'].includes(requestedFulfillment)
+    ? requestedFulfillment
+    : (['delivery', 'pickup'].includes(requestedFulfillment) ? requestedFulfillment : (order.fulfillment || 'delivery'));
+
+  let orderTotal;
+  if (isMixed) {
+    orderTotal = getOrderFulfillmentAmount(order, fulfillmentScope);
+  } else {
+    orderTotal = Math.round(((order.totalAmount ?? order.tiffinPlan?.price ?? 0) + Number.EPSILON) * 100) / 100;
+  }
+
+  const allPayments = order.payments || [];
+  const fulfillmentPayments = isMixed
+    ? allPayments.filter((p) => (p.fulfillment || 'delivery') === fulfillmentScope)
+    : allPayments;
+
+  const payments = fulfillmentPayments.map((payment) => ({
     _id: payment._id,
     amount: payment.amount,
     paymentDate: payment.paymentDate,
     method: payment.method,
     notes: payment.notes,
+    fulfillment: payment.fulfillment || fulfillmentScope,
     createdAt: payment.createdAt
   }));
 
-  const totalPaid = payments.reduce((sum, p) => sum + (p.amount || 0), 0);
-  const outstandingBalance = Math.max(0, (order.totalAmount || 0) - totalPaid);
+  const totalPaid = Math.round((payments.reduce((sum, p) => sum + (p.amount || 0), 0) + Number.EPSILON) * 100) / 100;
+  const outstandingBalance = Math.max(0, Math.round((orderTotal - totalPaid + Number.EPSILON) * 100) / 100);
 
   res.json({
     orderId: order.orderId,
     customerName: order.customer ? `${order.customer.firstName} ${order.customer.lastName}`.trim() : '—',
-    totalAmount: order.totalAmount,
+    fulfillment: fulfillmentScope,
+    isMixed,
+    totalAmount: orderTotal,
+    combinedOrderTotal: order.totalAmount,
     totalPaid,
     outstandingBalance,
     payments: payments.sort((a, b) => {
@@ -1688,7 +2003,7 @@ async function addPayment(req, res) {
     return res.status(400).json({ message: 'Invalid order ID.' });
   }
 
-  const { amount, paymentDate, method, notes } = req.body || {};
+  const { amount, paymentDate, method, notes, fulfillment } = req.body || {};
 
   if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
     return res.status(400).json({ message: 'Payment amount must be a positive number.' });
@@ -1706,13 +2021,30 @@ async function addPayment(req, res) {
   const order = await Order.findById(req.params.id);
   if (!order) return res.status(404).json({ message: 'Order not found.' });
 
-  const currentTotalPaid = (order.payments || []).reduce((sum, p) => sum + (p.amount || 0), 0);
-  const newTotalPaid = currentTotalPaid + amount;
-  const roundedAmount = Math.round((amount + Number.EPSILON) * 100) / 100;
+  const isMixed = order.fulfillment === 'mixed';
+  const requestedFulfillment = String(fulfillment || req.query.fulfillment || '').toLowerCase();
+  const fulfillmentScope = isMixed && ['delivery', 'pickup'].includes(requestedFulfillment)
+    ? requestedFulfillment
+    : (['delivery', 'pickup'].includes(requestedFulfillment) ? requestedFulfillment : (order.fulfillment || 'delivery'));
 
-  if (newTotalPaid > order.totalAmount) {
+  let orderTotal;
+  if (isMixed) {
+    orderTotal = getOrderFulfillmentAmount(order, fulfillmentScope);
+  } else {
+    orderTotal = Math.round(((order.totalAmount ?? order.tiffinPlan?.price ?? 0) + Number.EPSILON) * 100) / 100;
+  }
+
+  const existingPayments = isMixed
+    ? (order.payments || []).filter((p) => (p.fulfillment || 'delivery') === fulfillmentScope)
+    : (order.payments || []);
+
+  const currentTotalPaid = Math.round((existingPayments.reduce((sum, p) => sum + (p.amount || 0), 0) + Number.EPSILON) * 100) / 100;
+  const roundedAmount = Math.round((amount + Number.EPSILON) * 100) / 100;
+  const newTotalPaid = Math.round((currentTotalPaid + roundedAmount + Number.EPSILON) * 100) / 100;
+
+  if (newTotalPaid > orderTotal) {
     return res.status(400).json({
-      message: `Payment amount would exceed the outstanding balance. Current paid: $${currentTotalPaid.toFixed(2)}, Order total: $${order.totalAmount.toFixed(2)}`
+      message: `Payment amount would exceed the outstanding balance. Current paid: $${currentTotalPaid.toFixed(2)}, Order total: $${orderTotal.toFixed(2)}`
     });
   }
 
@@ -1728,6 +2060,7 @@ async function addPayment(req, res) {
     if (timeDiff < 5000 &&
         Math.abs(lastPayment.amount - roundedAmount) < 0.01 &&
         lastPayment.method === method &&
+        (lastPayment.fulfillment || 'delivery') === fulfillmentScope &&
         new Date(lastPayment.paymentDate).getTime() === parsedPaymentDate.getTime()) {
       return res.status(400).json({ message: 'Duplicate payment detected. A payment with the same details was just recorded.' });
     }
@@ -1738,6 +2071,7 @@ async function addPayment(req, res) {
     paymentDate: parsedPaymentDate,
     method,
     notes: String(notes || '').trim().slice(0, 500),
+    fulfillment: fulfillmentScope,
     createdAt: new Date()
   };
 
@@ -1747,22 +2081,29 @@ async function addPayment(req, res) {
 
   emitOrderUpdate(req.app, order);
 
-  const updatedPayments = order.payments.map((payment) => ({
+  const updatedFulfillmentPayments = isMixed
+    ? order.payments.filter((p) => (p.fulfillment || 'delivery') === fulfillmentScope)
+    : order.payments;
+
+  const updatedPayments = updatedFulfillmentPayments.map((payment) => ({
     _id: payment._id,
     amount: payment.amount,
     paymentDate: payment.paymentDate,
     method: payment.method,
     notes: payment.notes,
+    fulfillment: payment.fulfillment || fulfillmentScope,
     createdAt: payment.createdAt
   }));
 
-  const updatedTotalPaid = updatedPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
-  const updatedOutstandingBalance = Math.max(0, (order.totalAmount || 0) - updatedTotalPaid);
+  const updatedTotalPaid = Math.round((updatedPayments.reduce((sum, p) => sum + (p.amount || 0), 0) + Number.EPSILON) * 100) / 100;
+  const updatedOutstandingBalance = Math.max(0, Math.round((orderTotal - updatedTotalPaid + Number.EPSILON) * 100) / 100);
 
   res.json({
     message: 'Payment recorded successfully.',
     payment: newPayment,
-    totalAmount: order.totalAmount,
+    fulfillment: fulfillmentScope,
+    totalAmount: orderTotal,
+    combinedOrderTotal: order.totalAmount,
     totalPaid: updatedTotalPaid,
     outstandingBalance: updatedOutstandingBalance,
     payments: updatedPayments.sort((a, b) => {
@@ -1775,7 +2116,6 @@ async function addPayment(req, res) {
     })
   });
 }
-
 
 async function getOrderComments(req, res) {
   if (!mongoose.isValidObjectId(req.params.id)) {
@@ -1831,4 +2171,56 @@ async function addOrderComment(req, res) {
   });
 }
 
-module.exports = { createOrder, createManualOrder, listOrders, getOrder, updateAmount, updateTiffinItems, updateStatus, deleteOrder, assignDeliveryMember, updatePickupDate, updateTiffinEndDate, getPayments, addPayment, getOrderComments, addOrderComment };
+async function updateDeliveryRanking(req, res) {
+  const order = await Order.findById(req.params.id);
+  if (!order) return res.status(404).json({ message: 'Order not found' });
+
+  const deliveryItems = (order.items || []).filter((item) => item.fulfillment === 'delivery');
+  if (!deliveryItems.length && order.fulfillment === 'pickup') {
+    return res.status(400).json({ message: 'Ranking is only applicable to delivery orders.' });
+  }
+
+  const rawRanking = req.body?.ranking;
+  if (rawRanking === null || rawRanking === '' || rawRanking === undefined) {
+    order.deliveryRanking = null;
+  } else {
+    const num = Number(rawRanking);
+    if (!Number.isInteger(num) || num < 1) {
+      return res.status(400).json({ message: 'Ranking must be a positive integer (1, 2, 3, etc.).' });
+    }
+
+    if (order.deliveryMemberId) {
+      if (!mongoose.connection || mongoose.connection.readyState === 1 || Order.findOne !== mongoose.Model.findOne) {
+        const duplicate = await Order.findOne({
+          _id: { $ne: order._id },
+          deliveryMemberId: order.deliveryMemberId,
+          deliveryRanking: num
+        });
+        if (duplicate) {
+          return res.status(400).json({
+            message: `Ranking number ${num} is already assigned to another order for this delivery member. Please choose a different ranking number.`
+          });
+        }
+      }
+    }
+
+    order.deliveryRanking = num;
+  }
+
+  try {
+    await order.save();
+  } catch (err) {
+    if (err.code === 11000 && order.deliveryRanking) {
+      return res.status(400).json({
+        message: `Ranking number ${order.deliveryRanking} is already assigned to another order for this delivery member. Please choose a different ranking number.`
+      });
+    }
+    throw err;
+  }
+
+  const populated = await Order.findById(order._id).populate('customer', 'firstName lastName phone email address area').populate('deliveryMemberId', 'name phone email');
+  emitOrderUpdate(req.app, populated);
+  res.json({ message: 'Delivery ranking updated successfully.', order: populated, deliveryRanking: order.deliveryRanking });
+}
+
+module.exports = { updateDeliveryRanking,  createOrder, createManualOrder, listOrders, getOrder, updateAmount, updateTiffinItems, updateStatus, setOrderBreak, clearOrderBreak, deleteOrder, assignDeliveryMember, updatePickupDate, updateTiffinEndDate, getPayments, addPayment, getOrderComments, addOrderComment };

@@ -16,7 +16,9 @@ const LEGACY_STATUS = {
   CANCELLED: 'CANCELLED',
   cancelled: 'CANCELLED',
   EXPIRED: 'EXPIRED',
-  expired: 'EXPIRED'
+  expired: 'EXPIRED',
+  BREAK: 'BREAK',
+  break: 'BREAK'
 };
 
 function normalizeStatus(status) {
@@ -63,6 +65,16 @@ function getTransition(order, requested, fulfillment, now, actor) {
   if (scope === 'delivery' && !deliveryItems.length && (order.items && order.items.length > 0)) {
     return { error: { status: 400, message: 'Order has no delivery items.' } };
   }
+  if (requested === 'BREAK') {
+    if (actor !== 'admin') {
+      return { error: { status: 403, message: 'Only an admin can put an order on break.' } };
+    }
+    if (scope !== 'delivery') {
+      return { error: { status: 400, message: 'Break is only available for delivery orders.' } };
+    }
+    return { current, scope, pickupItems, deliveryItems, isPickupOnly, isBreak: true };
+  }
+
   if (orderCancelled || current === 'CANCELLED') {
     return { error: { status: 409, message: 'Cancelled orders cannot be changed.' } };
   }
@@ -87,6 +99,19 @@ function getTransition(order, requested, fulfillment, now, actor) {
       return { error: { status: 400, message: 'Pickup status must be Pending, Accepted, or Delivered.' } };
     }
     return { current, scope, pickupItems, deliveryItems, isPickupOnly, flexiblePickup: true };
+  }
+
+  if (current === 'BREAK') {
+    if (requested === 'ACCEPTED') {
+      if (actor !== 'admin') {
+        return { error: { status: 403, message: 'Only an admin can accept an order.' } };
+      }
+      return { current, scope, pickupItems, deliveryItems, isPickupOnly, fromBreak: true };
+    }
+    if (requested === 'CANCELLED' && !order.firstDeliveredAt && !order.deliveredAt) {
+      return { current, scope, pickupItems, deliveryItems, isPickupOnly, cancellation: true };
+    }
+    return { error: { status: 400, message: `Invalid transition from ${current} to ${requested}.` } };
   }
 
   const next = STATUS_TRANSITIONS[current];
@@ -136,6 +161,26 @@ async function transitionOrderStatus(Order, order, requestedStatus, options = {}
     update.$set.status = 'CANCELLED';
     update.$set.cancelledAt = now;
     update.$set['items.$[item].deliveryStatus'] = 'CANCELLED';
+  } else if (requested === 'BREAK') {
+    const { parseDateInput, formatDateKey } = require('./tiffinPreparation');
+    if (!options.breakStartDate || !options.breakEndDate) {
+      return { error: { status: 400, message: 'Both Break From Date and Break To Date are required.' } };
+    }
+    const startDate = parseDateInput(options.breakStartDate);
+    const endDate = parseDateInput(options.breakEndDate);
+    if (!startDate || !endDate) {
+      return { error: { status: 400, message: 'Invalid break date format.' } };
+    }
+    const startKey = formatDateKey(startDate);
+    const endKey = formatDateKey(endDate);
+    if (endKey < startKey) {
+      return { error: { status: 400, message: 'Break To Date cannot be earlier than Break From Date.' } };
+    }
+    update.$set.status = 'BREAK';
+    update.$set.breakStartDate = startDate;
+    update.$set.breakEndDate = endDate;
+    update.$set.deliveryMemberId = null;
+    update.$set['items.$[item].deliveryStatus'] = 'BREAK';
   } else {
     if (transition.scope === 'delivery' || transition.isPickupOnly) update.$set.status = requested;
     if (transition.scope === 'pickup') update.$set['items.$[item].deliveryStatus'] = requested;
@@ -143,6 +188,8 @@ async function transitionOrderStatus(Order, order, requestedStatus, options = {}
     if (transition.currentServiceDate) update.$set.deliveryStatusDate = transition.currentServiceDate;
     if (requested === 'ACCEPTED') {
       update.$set.acceptedAt = now;
+      update.$set.breakStartDate = null;
+      update.$set.breakEndDate = null;
       if (transition.scope === 'delivery' && order.type === 'tiffin' && !order.subscriptionStartDate) {
         const dates = getSubscriptionServiceDates(now);
         update.$set.subscriptionStartDate = dates.startDate;
@@ -154,6 +201,18 @@ async function transitionOrderStatus(Order, order, requestedStatus, options = {}
       if (transition.scope === 'delivery' || transition.isPickupOnly) {
         update.$set.deliveredAt = now;
         update.$set.firstDeliveredAt = order.firstDeliveredAt || order.deliveredAt || now;
+      }
+      if (transition.scope === 'delivery') {
+        const { formatDateKey } = require('./tiffinPreparation');
+        const isSubscription = order.type === 'tiffin' || Boolean(order?.tiffinPlan?.packageType) || (order.items || []).some((i) => i.fulfillment === 'delivery');
+        const serviceDates = getOrderServiceDates(order);
+        const endDate = order.subscriptionEndDate || (serviceDates.length ? serviceDates[serviceDates.length - 1] : null);
+        const endDateKey = endDate ? formatDateKey(endDate) : null;
+        const todayKey = formatDateKey(now);
+        if (isSubscription && endDateKey && todayKey >= endDateKey) {
+          update.$set.status = 'EXPIRED';
+          update.$set.finalDeliveryCompleted = true;
+        }
       }
     }
   }
@@ -176,6 +235,20 @@ async function transitionOrderStatus(Order, order, requestedStatus, options = {}
     if (historyResult.error) {
       console.error('[orderStatus] Failed to record delivery history:', historyResult.error);
       // Don't fail the status transition if history recording fails, but log it
+    }
+    if (update.$set.status === 'EXPIRED') {
+      try {
+        const mongoose = require('mongoose');
+        if (mongoose.connection && mongoose.connection.readyState === 1) {
+          const TiffinSubscription = mongoose.models.TiffinSubscription || require('../models/TiffinSubscription');
+          await TiffinSubscription.updateMany(
+            { orderId: order._id, status: { $ne: 'CANCELLED' } },
+            { $set: { status: 'EXPIRED' } }
+          );
+        }
+      } catch (subErr) {
+        // ignore
+      }
     }
   }
   

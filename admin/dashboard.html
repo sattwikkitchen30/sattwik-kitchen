@@ -68,6 +68,7 @@
               <option value="DELIVERED">Delivered</option>
               <option value="EXPIRED">Expired</option>
               <option value="CANCELLED">Cancelled</option>
+              <option value="BREAK">Break</option>
             </select>
           </label>
 
@@ -132,6 +133,7 @@
               <option value="OUT_FOR_DELIVERY">Out for Delivery</option>
               <option value="DELIVERED">Delivered</option>
               <option value="CANCELLED">Cancelled</option>
+              <option value="BREAK">Break</option>
               <option value="EXPIRED">Expired</option>
             </select>
           </label>
@@ -961,6 +963,39 @@
           <button id="cancelDeletePromotionBtn" class="btn btn-secondary" type="button">Cancel</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- =====================================================================
+       Break Date Range Modal
+       ===================================================================== -->
+  <div id="breakDateModal" class="modal-backdrop" aria-modal="true" role="dialog" aria-labelledby="breakDateModalTitle" hidden>
+    <div class="modal-shell break-date-modal" style="max-width: 480px;">
+      <div class="modal-header">
+        <h3 id="breakDateModalTitle">Set Order Break Period</h3>
+        <button type="button" class="modal-close" id="breakDateModalCloseBtn" aria-label="Close">&times;</button>
+      </div>
+      <form id="breakDateForm" class="stacked-form" novalidate style="padding: 1.25rem;">
+        <input type="hidden" id="breakDateOrderId" />
+        <p class="break-modal-description" style="margin-bottom: 1rem; color: #4b5563; font-size: 0.925rem;">
+          Specify the date range for the break. During this period, the order will not be scheduled for delivery and delivery assignments will be paused.
+        </p>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-bottom: 1rem;">
+          <label for="breakStartDateInput" style="display: flex; flex-direction: column; font-weight: 600; font-size: 0.875rem;">
+            Break From Date <span style="color: #ef4444;">*</span>
+            <input type="date" id="breakStartDateInput" required style="margin-top: 0.35rem; padding: 0.5rem; border: 1px solid #d1d5db; border-radius: 6px;" />
+          </label>
+          <label for="breakEndDateInput" style="display: flex; flex-direction: column; font-weight: 600; font-size: 0.875rem;">
+            Break To Date <span style="color: #ef4444;">*</span>
+            <input type="date" id="breakEndDateInput" required style="margin-top: 0.35rem; padding: 0.5rem; border: 1px solid #d1d5db; border-radius: 6px;" />
+          </label>
+        </div>
+        <p id="breakDateModalError" class="form-message" style="color: #dc2626; font-size: 0.875rem; min-height: 1.25rem; margin-bottom: 0.75rem;" aria-live="polite"></p>
+        <div style="display: flex; justify-content: flex-end; gap: 0.75rem;">
+          <button type="button" class="btn btn-secondary" id="breakDateModalCancelBtn">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="breakDateModalSaveBtn">Save Break</button>
+        </div>
+      </form>
     </div>
   </div>
 

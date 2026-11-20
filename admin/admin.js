@@ -580,8 +580,32 @@ function deliveryStatusLabel(status) {
     OUT_FOR_DELIVERY: 'Out for Delivery',
     DELIVERED: 'Delivered',
     CANCELLED: 'Cancelled',
-    EXPIRED: 'Expired'
+    EXPIRED: 'Expired',
+    BREAK: 'Break'
   })[status] || status;
+}
+
+function formatBreakDateDisplay(dateStr) {
+  if (!dateStr) return '';
+  const parts = String(dateStr).split('-');
+  if (parts.length === 3) {
+    return `${parts[2]}-${parts[1]}-${parts[0]}`;
+  }
+  return dateStr;
+}
+
+function isOrderOnBreakFrontend(order, now = new Date()) {
+  if (!order) return false;
+  const status = String(order.status || '').toUpperCase();
+  if (order.breakStartDate && order.breakEndDate) {
+    const today = toDateOnly(now);
+    const start = toDateOnly(order.breakStartDate);
+    const end = toDateOnly(order.breakEndDate);
+    if (today && start && end) {
+      return today >= start && today <= end;
+    }
+  }
+  return status === 'BREAK';
 }
 
 /**
@@ -648,7 +672,7 @@ function renderAdminFeedbackCell(order, componentType) {
 }
 
 function renderDeliveryStatusOptions(status, includeCancelled = false, canCancel = true) {
-  const values = ['PENDING', 'ACCEPTED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'EXPIRED'];
+  const values = ['PENDING', 'ACCEPTED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'EXPIRED', 'BREAK'];
   if (includeCancelled) values.push('CANCELLED');
   return values.map((value) => `<option value="${value}" ${status === value ? 'selected' : ''} ${value === 'CANCELLED' && (!canCancel || ['DELIVERED', 'CANCELLED', 'EXPIRED'].includes(status)) ? 'disabled' : ''}>${deliveryStatusLabel(value)}</option>`).join('');
 }
@@ -714,17 +738,33 @@ function getDateInputValue(dateValue) {
   return getLocalDateString(value);
 }
 
-function getTiffinRowState(startDate, endDate) {
-  const finalStart = toDateOnly(startDate);
+function getTiffinRowState(startDate, endDate, order = null, now = new Date()) {
+  if (order && isOrderOnBreakFrontend(order, now)) return 'order-row-break';
+
+  const orderStatus = String(order?.status || '').toUpperCase();
+  if (orderStatus === 'EXPIRED') return 'row-expired';
+  if (orderStatus === 'CANCELLED') return '';
+
   const finalEnd = toDateOnly(endDate);
-  const today = toDateOnly(new Date());
+  const today = toDateOnly(now);
   if (!finalEnd || !today) return '';
-  if (finalEnd < today) return 'row-expired';
-  if (finalStart && finalStart.getTime() === finalEnd.getTime()) return 'row-expired';
-  if (finalStart) {
-    const diff = (finalEnd - finalStart) / (1000 * 60 * 60 * 24);
-    if (diff >= 0 && diff <= 3) return 'row-warning';
+
+  const diffDays = Math.round((finalEnd.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+
+  // Two days before End Date & End Date itself (before delivery completed): Yellow (#fef3c7 / warning)
+  // E.g. End Date 2026-11-24:
+  // 2026-11-22 -> diffDays = 2 (Yellow)
+  // 2026-11-23 -> diffDays = 1 (Yellow)
+  // 2026-11-24 -> diffDays = 0 (Yellow, until delivery completed which makes orderStatus EXPIRED -> Red)
+  if (diffDays >= 0 && diffDays <= 2) {
+    return 'row-warning';
   }
+
+  // If past End Date and order has completed/delivered or legacy caller:
+  if (diffDays < 0 && (!order || orderStatus === 'DELIVERED')) {
+    return 'row-expired';
+  }
+
   return '';
 }
 
@@ -1195,12 +1235,13 @@ async function renderOrdersTable() {
     console.error('Failed to load delivery members:', error);
   }
   if (requestId !== state.ordersRequestId) return;
+  state.orders = orders;
   const table = document.getElementById('ordersTable');
   const resultCount = document.getElementById('ordersResultCount');
   if (resultCount) resultCount.textContent = `${orders.length} ${orders.length === 1 ? 'order' : 'orders'} found`;
   const headers = state.ordersFulfillment === 'delivery'
-    ? ['Order ID', 'Customer Name', 'Contact Details', 'Item', 'Type', 'Fulfillment', 'Start Date', 'End Date', 'Delivery Member', 'Amount', 'Status', 'Customer Feedback']
-    : ['Order', 'Customer / contact', 'Items', 'Type', 'Fulfillment', 'Date', 'Pickup Date', 'Status', 'Amount', 'Customer Feedback'];
+    ? ['Order ID', 'Ranking', 'Customer Name', 'Contact Details', 'Item', 'Type', 'Fulfillment', 'Start Date', 'End Date', 'Delivery Member', 'Amount', 'Status', 'Customer Feedback']
+    : ['Order', 'Ranking', 'Customer / contact', 'Items', 'Type', 'Fulfillment', 'Date', 'Pickup Date', 'Status', 'Amount', 'Customer Feedback'];
 
   table.innerHTML = `
     <table>
@@ -1243,15 +1284,20 @@ async function renderOrdersTable() {
                 : 'Tiffin Plan'
             );
             const tiffinStatus = String(order.status || 'PENDING').toUpperCase();
+            const onBreak = isOrderOnBreakFrontend(order);
             const startDate = order.subscriptionStartDate;
             const endDate = order.subscriptionEndDate || order.createdAt;
-            const rowState = getTiffinRowState(startDate, endDate);
+            const rowClass = getTiffinRowState(startDate, endDate, order);
             const amountEditor = renderOrderAmountEditor(order);
             const startDateVal = startDate ? getDateInputValue(startDate) : '';
             const endDateVal = endDate ? getDateInputValue(endDate) : '';
+            const breakIndicator = onBreak && (order.breakStartDate || order.breakEndDate)
+              ? `<div class="break-date-indicator">${escHtml(formatBreakDateDisplay(order.breakStartDate))} to ${escHtml(formatBreakDateDisplay(order.breakEndDate))}</div>`
+              : '';
             return `
-              <tr class="${rowState}" data-order-id="${order._id}">
+              <tr class="${rowClass}" data-order-id="${order._id}">
                 <td>${escHtml(order.orderId)}</td>
+                <td class="order-ranking-cell">${renderOrderRankingEditor(order)}</td>
                 <td><strong>${escHtml(customerName)}</strong></td>
                 <td>${escHtml(customer.phone || '—')}<br>${escHtml(customer.email || '—')}<br><strong>Address:</strong> ${escHtml(customer.address || customer.area || order.deliveryAddress || '—')}</td>
                 <td class="order-item-cell">${itemDetails}${renderAdditionalTiffinItems(order)}<br><button type="button" class="edit-tiffin-items-btn" data-order-id="${order._id}">Add Items</button></td>
@@ -1272,22 +1318,32 @@ async function renderOrdersTable() {
                   </div>
                 </td>
                 <td>
-                  <select class="delivery-member-select" data-order-id="${order._id}" data-current-member="${order.deliveryMemberId || ''}">
-                    ${renderDeliveryMemberSelectOptions(order.deliveryMemberId, deliveryMembers)}
-                  </select>
+                  ${onBreak
+                    ? `<select class="delivery-member-select" data-order-id="${order._id}" data-current-member="" disabled title="Order is on break">
+                         <option value="">— Unassigned (On Break) —</option>
+                       </select>`
+                    : `<select class="delivery-member-select" data-order-id="${order._id}" data-current-member="${order.deliveryMemberId || ''}">
+                         ${renderDeliveryMemberSelectOptions(order.deliveryMemberId, deliveryMembers)}
+                       </select>`
+                  }
                 </td>
                 <td>${amountEditor}</td>
                 <td>
-                  <select class="tiffin-status-select order-status-select" data-order-id="${order._id}" data-current-status="${tiffinStatus}" ${['DELIVERED', 'CANCELLED', 'EXPIRED'].includes(tiffinStatus) ? 'disabled' : ''}>
+                  <select class="tiffin-status-select order-status-select" data-order-id="${order._id}" data-current-status="${tiffinStatus}">
                     ${renderDeliveryStatusOptions(tiffinStatus, true, canCancel)}
                   </select>
                   <span class="badge ${String(tiffinStatus).toLowerCase()}">${deliveryStatusLabel(tiffinStatus)}</span>
+                  ${breakIndicator ? `<br>${breakIndicator}` : ''}
                 </td>
                 <td class="order-feedback-cell">${renderAdminFeedbackCell(order, 'delivery')}</td>
               </tr>
             `;
           }
 
+          const onBreak = isOrderOnBreakFrontend(order);
+          const breakIndicator = onBreak && (order.breakStartDate || order.breakEndDate)
+            ? `<div class="break-date-indicator">${escHtml(formatBreakDateDisplay(order.breakStartDate))} to ${escHtml(formatBreakDateDisplay(order.breakEndDate))}</div>`
+            : '';
           const itemEntries = displayedItems.map((it) => {
             const rawName = it.productName || 'Product';
             const compact = formatCompactItemName(rawName);
@@ -1308,33 +1364,41 @@ async function renderOrdersTable() {
           const escapedEmail = escHtml(customer.email || '—');
           const orderDateTime = new Date(order.createdAt).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Vancouver' });
           const deliveryAssignment = state.ordersFulfillment === 'delivery' ? `
-            <td><select class="delivery-member-select" data-order-id="${order._id}" data-current-member="${order.deliveryMemberId || ''}">
-              ${renderDeliveryMemberSelectOptions(order.deliveryMemberId, deliveryMembers)}
-            </select></td>` : '';
+            <td>${onBreak
+              ? `<select class="delivery-member-select" data-order-id="${order._id}" data-current-member="" disabled title="Order is on break">
+                   <option value="">— Unassigned (On Break) —</option>
+                 </select>`
+              : `<select class="delivery-member-select" data-order-id="${order._id}" data-current-member="${order.deliveryMemberId || ''}">
+                   ${renderDeliveryMemberSelectOptions(order.deliveryMemberId, deliveryMembers)}
+                 </select>`
+            }</td>` : '';
           const pickupDateVal = order.pickupDate ? getDateInputValue(order.pickupDate) : '';
           const deliveryStartDateVal = order.subscriptionStartDate ? getDateInputValue(order.subscriptionStartDate) : '';
           const deliveryEndDateVal = order.subscriptionEndDate ? getDateInputValue(order.subscriptionEndDate) : '';
+          const rowClass = state.ordersFulfillment === 'delivery'
+            ? getTiffinRowState(order.subscriptionStartDate, order.subscriptionEndDate, order)
+            : '';
           return `
-          <tr>
+          <tr class="${rowClass}" data-order-id="${order._id}">
             <td>${escHtml(order.orderId)}</td>
             ${state.ordersFulfillment === 'delivery'
-              ? `<td><strong>${escapedCustomerName}</strong></td><td>${escapedPhone}<br>${escapedEmail}${deliveryAddress}</td>`
-              : `<td><strong>${escapedCustomerName}</strong><br>${escapedPhone}<br>${escapedEmail}${deliveryAddress}</td>`}
+              ? `<td class="order-ranking-cell">${renderOrderRankingEditor(order)}</td><td><strong>${escapedCustomerName}</strong></td><td>${escapedPhone}<br>${escapedEmail}${deliveryAddress}</td>`
+              : `<td>—</td><td><strong>${escapedCustomerName}</strong><br>${escapedPhone}<br>${escapedEmail}${deliveryAddress}</td>`}
             <td class="order-item-cell">${orderDetails}</td>
             <td>${displayType}</td>
             ${state.ordersFulfillment === 'delivery'
               ? `<td>Delivery</td><td><div class="tiffin-end-date-cell"><span class="saved-date">${deliveryStartDateVal || '—'}</span><input type="date" class="delivery-start-date-input" data-order-id="${order._id}" value="${deliveryStartDateVal}" /><button class="delivery-start-date-save" data-order-id="${order._id}">Save</button></div></td><td><div class="tiffin-end-date-cell"><span class="saved-date">${deliveryEndDateVal || '—'}</span><input type="date" class="delivery-end-date-input" data-order-id="${order._id}" value="${deliveryEndDateVal}" /><button class="delivery-end-date-save" data-order-id="${order._id}">Save</button></div></td>${deliveryAssignment}<td>${renderOrderAmountEditor(order)}</td>`
               : `<td>Pickup</td><td>${orderDateTime}</td><td><div class="tiffin-end-date-cell pickup-date-editor" data-order-id="${order._id}"><span class="saved-date">${pickupDateVal || '—'}</span><input type="date" class="pickup-date-input" data-order-id="${order._id}" value="${pickupDateVal}" /><button type="button" class="pickup-date-save" data-order-id="${order._id}">Save</button></div></td>`}
             <td>
-              ${state.ordersFulfillment === 'delivery' ? `<select class="order-status-select" data-order-id="${order._id}" data-current-status="${order.status}" ${['DELIVERED', 'CANCELLED', 'EXPIRED'].includes(String(order.status).toUpperCase()) ? 'disabled' : ''}>
+              ${state.ordersFulfillment === 'delivery' ? `<select class="order-status-select" data-order-id="${order._id}" data-current-status="${order.status}">
                 ${renderDeliveryStatusOptions(order.status, true, canCancel)}
-              </select><span class="badge ${String(order.status).toLowerCase()}">${deliveryStatusLabel(order.status)}</span>` : renderPickupStatusControl(order._id, pickupStatus, canCancel)}
+              </select><span class="badge ${String(order.status).toLowerCase()}">${deliveryStatusLabel(order.status)}</span>${breakIndicator ? `<br>${breakIndicator}` : ''}` : renderPickupStatusControl(order._id, pickupStatus, canCancel)}
             </td>
             ${state.ordersFulfillment === 'pickup' ? `<td>${renderOrderAmountEditor(order)}</td>` : ''}
             <td class="order-feedback-cell">${renderAdminFeedbackCell(order, state.ordersFulfillment === 'delivery' ? 'delivery' : 'pickup')}</td>
           </tr>
         `;
-        }).join('') || `<tr><td colspan="${state.ordersFulfillment === 'delivery' ? 12 : 10}">No ${state.ordersFulfillment} orders match the selected filters.</td></tr>`}
+        }).join('') || `<tr><td colspan="${state.ordersFulfillment === 'delivery' ? 13 : 11}">No ${state.ordersFulfillment} orders match the selected filters.</td></tr>`}
       </tbody>
     </table>
   `;
@@ -1347,8 +1411,45 @@ async function renderOrdersTable() {
     }
   }));
 
+  table.querySelectorAll('.order-ranking-save').forEach((button) => button.addEventListener('click', async () => {
+    const input = table.querySelector(`.order-ranking-input[data-order-id="${button.dataset.orderId}"]`);
+    const raw = input?.value?.trim();
+    let ranking = null;
+    if (raw !== '' && raw !== null && raw !== undefined) {
+      const num = Number(raw);
+      if (!Number.isInteger(num) || num < 1) {
+        showAdminToast('Ranking must be a positive integer (1, 2, 3, etc.).');
+        return;
+      }
+      ranking = num;
+    }
+    button.disabled = true;
+    try {
+      await api(`/orders/${button.dataset.orderId}/ranking`, {
+        method: 'PUT',
+        body: JSON.stringify({ ranking })
+      });
+      showAdminToast('Delivery ranking saved successfully.');
+      await loadDashboardData();
+    } catch (error) {
+      showAdminToast(error.message || 'Could not save ranking.');
+    } finally {
+      button.disabled = false;
+    }
+  }));
+
+  table.querySelectorAll('.order-ranking-input').forEach((input) => input.addEventListener('keydown', async (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const saveBtn = table.querySelector(`.order-ranking-save[data-order-id="${input.dataset.orderId}"]`);
+      if (saveBtn) saveBtn.click();
+    }
+  }));
+
   table.querySelectorAll('.order-amount-save').forEach((button) => button.addEventListener('click', async () => {
-    const input = table.querySelector(`.order-amount-input[data-order-id="${button.dataset.orderId}"]`);
+    const fulfillment = button.dataset.fulfillment || state.ordersFulfillment || 'delivery';
+    const input = table.querySelector(`.order-amount-input[data-order-id="${button.dataset.orderId}"][data-fulfillment="${fulfillment}"]`)
+      || table.querySelector(`.order-amount-input[data-order-id="${button.dataset.orderId}"]`);
     const amount = Number(input?.value);
     if (!input || input.value.trim() === '' || !Number.isFinite(amount) || amount < 0) {
       showAdminToast('Enter a valid non-negative order amount.');
@@ -1359,9 +1460,12 @@ async function renderOrdersTable() {
     try {
       await api(`/orders/${button.dataset.orderId}/amount`, {
         method: 'PUT',
-        body: JSON.stringify({ amount, fulfillment: state.ordersFulfillment })
+        body: JSON.stringify({ amount, fulfillment })
       });
       showAdminToast('Order amount saved successfully.');
+      if (currentPaymentOrderId && String(currentPaymentOrderId) === String(button.dataset.orderId)) {
+        await openPaymentHistoryModal(currentPaymentOrderId, currentPaymentFulfillment);
+      }
       await loadDashboardData();
     } catch (error) {
       showAdminToast(error.message || 'Could not save order amount.');
@@ -1410,20 +1514,25 @@ async function renderOrdersTable() {
 
   table.querySelectorAll('.order-status-select').forEach((select) => select.addEventListener('change', async () => {
     const previous = select.dataset.currentStatus;
+    const orderId = select.dataset.orderId;
     if (select.value === 'CANCELLED' && !window.confirm('Are you sure you want to cancel this order?')) {
       select.value = previous;
       return;
     }
     if (select.value === 'OUT_FOR_DELIVERY') {
-      const memberSelect = table.querySelector(`.delivery-member-select[data-order-id="${select.dataset.orderId}"]`);
+      const memberSelect = table.querySelector(`.delivery-member-select[data-order-id="${orderId}"]`);
       if (!memberSelect?.value) {
         select.value = previous;
         showAdminToast('Choose a delivery member');
         return;
       }
     }
+    if (select.value === 'BREAK') {
+      openBreakDateModal(orderId, previous, select);
+      return;
+    }
     try {
-      await api(`/orders/${select.dataset.orderId}/status`, { method: 'PUT', body: JSON.stringify({ status: select.value }) });
+      await api(`/orders/${orderId}/status`, { method: 'PUT', body: JSON.stringify({ status: select.value }) });
       await loadDashboardData();
     } catch (error) {
       select.value = previous;
@@ -1475,7 +1584,8 @@ async function renderOrdersTable() {
 
   table.querySelectorAll('.payment-history-btn').forEach((button) => button.addEventListener('click', async () => {
     try {
-      await openPaymentHistoryModal(button.dataset.orderId);
+      const fulfillment = button.dataset.fulfillment || state.ordersFulfillment || 'delivery';
+      await openPaymentHistoryModal(button.dataset.orderId, fulfillment);
     } catch (error) {
       showAdminToast(error.message || 'Could not open payment history.');
     }
@@ -1493,24 +1603,41 @@ async function renderOrdersTable() {
   });
 }
 
+function renderOrderRankingEditor(order) {
+  const rankingVal = (order.deliveryRanking !== null && order.deliveryRanking !== undefined && order.deliveryRanking !== '')
+    ? Number(order.deliveryRanking)
+    : '';
+  const displayVal = rankingVal !== '' ? rankingVal : '—';
+  return `
+    <div class="order-ranking-editor">
+      <span class="saved-ranking" title="Saved ranking: ${displayVal}">${displayVal}</span>
+      <input class="order-ranking-input" type="number" min="1" step="1" value="${rankingVal}" data-order-id="${order._id}" placeholder="—" aria-label="Delivery ranking" />
+      <button type="button" class="order-ranking-save" data-order-id="${order._id}">Save</button>
+    </div>
+  `;
+}
+
 function renderOrderAmountEditor(order) {
+  const fulfillment = state.ordersFulfillment || 'delivery';
   const amount = Number(order.totalAmount ?? order.orderAmount ?? order.tiffinPlan?.price ?? 0);
   return `
     <div class="order-amount-editor">
       <span>${currency(amount)}</span>
-      <input class="order-amount-input" type="number" min="0" step="0.01" value="${amount.toFixed(2)}" data-order-id="${order._id}" aria-label="Order amount" />
-      <button type="button" class="order-amount-save" data-order-id="${order._id}">Save</button>
-      <button type="button" class="payment-history-btn" data-order-id="${order._id}">Payment History</button>
+      <input class="order-amount-input" type="number" min="0" step="0.01" value="${amount.toFixed(2)}" data-order-id="${order._id}" data-fulfillment="${fulfillment}" aria-label="Order amount" />
+      <button type="button" class="order-amount-save" data-order-id="${order._id}" data-fulfillment="${fulfillment}">Save</button>
+      <button type="button" class="payment-history-btn" data-order-id="${order._id}" data-fulfillment="${fulfillment}">Payment History</button>
     </div>
   `;
 }
 
 let currentPaymentOrderId = null;
+let currentPaymentFulfillment = 'delivery';
 let currentEditCustomerId = null;
 
-async function openPaymentHistoryModal(orderId) {
+async function openPaymentHistoryModal(orderId, fulfillment) {
   if (!orderId) return;
   currentPaymentOrderId = orderId;
+  currentPaymentFulfillment = fulfillment || state.ordersFulfillment || 'delivery';
 
   const modal = document.getElementById('paymentHistoryModal');
   const modalTitle = document.getElementById('paymentHistoryTitle');
@@ -1522,7 +1649,7 @@ async function openPaymentHistoryModal(orderId) {
   table.innerHTML = '<div class="table-empty-message">Loading payment history...</div>';
 
   try {
-    const data = await api(`/orders/${orderId}/payments`);
+    const data = await api(`/orders/${orderId}/payments?fulfillment=${encodeURIComponent(currentPaymentFulfillment)}`);
 
     document.getElementById('paymentOrderId').textContent = data.orderId || '—';
     document.getElementById('paymentCustomerName').textContent = data.customerName || '—';
@@ -1583,6 +1710,7 @@ function closePaymentHistoryModal() {
   const modal = document.getElementById('paymentHistoryModal');
   modal.hidden = true;
   currentPaymentOrderId = null;
+  currentPaymentFulfillment = 'delivery';
 }
 
 
@@ -1689,6 +1817,41 @@ function closeOrderCommentsModal() {
   if (inputEl) inputEl.value = '';
   const msgEl = document.getElementById('orderCommentsMessage');
   if (msgEl) { msgEl.textContent = ''; msgEl.className = 'form-message'; }
+}
+
+function openBreakDateModal(orderId, previousStatus, selectElement) {
+  const modal = document.getElementById('breakDateModal');
+  const orderIdInput = document.getElementById('breakDateOrderId');
+  const startInput = document.getElementById('breakStartDateInput');
+  const endInput = document.getElementById('breakEndDateInput');
+  const errorEl = document.getElementById('breakDateModalError');
+
+  if (!modal || !orderIdInput || !startInput || !endInput) return;
+
+  orderIdInput.value = orderId;
+  if (errorEl) errorEl.textContent = '';
+
+  const order = (state.orders || []).find((o) => String(o._id) === String(orderId));
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Vancouver' }).format(new Date());
+  startInput.value = order?.breakStartDate ? getDateInputValue(order.breakStartDate) : today;
+  endInput.value = order?.breakEndDate ? getDateInputValue(order.breakEndDate) : today;
+
+  modal.dataset.previousStatus = previousStatus || '';
+  modal._selectElement = selectElement;
+  modal.hidden = false;
+  startInput.focus();
+}
+
+function closeBreakDateModal(revert = false) {
+  const modal = document.getElementById('breakDateModal');
+  if (!modal) return;
+  if (revert && modal._selectElement && modal.dataset.previousStatus) {
+    modal._selectElement.value = modal.dataset.previousStatus;
+  }
+  modal.hidden = true;
+  modal._selectElement = null;
+  const errorEl = document.getElementById('breakDateModalError');
+  if (errorEl) errorEl.textContent = '';
 }
 
 async function openEditCustomerModal(customerId) {
@@ -1822,6 +1985,52 @@ if (window.location.pathname.endsWith('/dashboard.html')) {
       }
     } finally {
       if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Send Comment'; }
+    }
+  });
+
+  document.getElementById('breakDateModalCloseBtn')?.addEventListener('click', () => closeBreakDateModal(true));
+  document.getElementById('breakDateModalCancelBtn')?.addEventListener('click', () => closeBreakDateModal(true));
+  document.getElementById('breakDateModal')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeBreakDateModal(true);
+  });
+  document.getElementById('breakDateForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const orderId = document.getElementById('breakDateOrderId')?.value;
+    const startInput = document.getElementById('breakStartDateInput');
+    const endInput = document.getElementById('breakEndDateInput');
+    const errorEl = document.getElementById('breakDateModalError');
+    const saveBtn = document.getElementById('breakDateModalSaveBtn');
+
+    const startDate = startInput?.value?.trim();
+    const endDate = endInput?.value?.trim();
+
+    if (!startDate || !endDate) {
+      if (errorEl) errorEl.textContent = 'Both Break From Date and Break To Date are required.';
+      return;
+    }
+    if (endDate < startDate) {
+      if (errorEl) errorEl.textContent = 'Break To Date cannot be earlier than Break From Date.';
+      return;
+    }
+
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
+    if (errorEl) errorEl.textContent = '';
+
+    try {
+      await api(`/orders/${encodeURIComponent(orderId)}/break`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          status: 'BREAK',
+          breakStartDate: startDate,
+          breakEndDate: endDate
+        })
+      });
+      closeBreakDateModal(false);
+      await loadDashboardData();
+    } catch (err) {
+      if (errorEl) errorEl.textContent = err.message || 'Failed to save break period.';
+    } finally {
+      if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Break'; }
     }
   });
 
@@ -1964,11 +2173,11 @@ if (window.location.pathname.endsWith('/dashboard.html')) {
     try {
       await api(`/orders/${currentPaymentOrderId}/payments`, {
         method: 'POST',
-        body: JSON.stringify({ amount, paymentDate, method, notes })
+        body: JSON.stringify({ amount, paymentDate, method, notes, fulfillment: currentPaymentFulfillment })
       });
 
       showAdminToast('Payment recorded successfully.');
-      await openPaymentHistoryModal(currentPaymentOrderId);
+      await openPaymentHistoryModal(currentPaymentOrderId, currentPaymentFulfillment);
       await loadDashboardData();
     } catch (error) {
       formMessage.textContent = error.message || 'Could not save payment.';
@@ -5313,6 +5522,7 @@ if (typeof module !== 'undefined' && module.exports) {
     handleConfirmDeletePromotion,
     DELIVERY_STATUS_FILTERS,
     PICKUP_STATUS_FILTERS,
+    renderOrderRankingEditor,
     renderOrderAmountEditor,
     isDeliveryTiffinOrder,
     openTiffinItemsEditor,

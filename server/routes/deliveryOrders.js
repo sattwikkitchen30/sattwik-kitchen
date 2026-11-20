@@ -2,7 +2,7 @@ const router = require('express').Router();
 const Order = require('../models/Order');
 const { deliveryAuthRequired } = require('../middleware/deliveryAuth');
 const { emitOrderUpdate } = require('../utils/orderEvents');
-const { getOrderServiceDates, getCurrentServiceDate, withCurrentDeliveryStatus } = require('../utils/deliveryStatus');
+const { getOrderServiceDates, getCurrentServiceDate, withCurrentDeliveryStatus, isOrderOnBreak, sortDeliveryOrders } = require('../utils/deliveryStatus');
 const { getOrderCustomer } = require('../utils/orderCustomer');
 const { transitionOrderStatus } = require('../utils/orderStatus');
 const TiffinSubscription = require('../models/TiffinSubscription');
@@ -28,18 +28,14 @@ router.get('/', deliveryAuthRequired, async (req, res) => {
     };
   });
   const activeOrders = deliveryOrders.filter((order) => {
-    if (order.status === 'CANCELLED') return false;
+    if (order.status === 'CANCELLED' || order.status === 'BREAK') return false;
+    if (isOrderOnBreak(order)) return false;
     if (getOrderServiceDates(order).length && !getCurrentServiceDate(order)) return false;
     return true;
   });
 
-  const priority = { OUT_FOR_DELIVERY: 0, ACCEPTED: 1, DELIVERED: 2, CANCELLED: 3 };
-  activeOrders.sort((a, b) => {
-    const statusOrder = (priority[a.status] ?? 99) - (priority[b.status] ?? 99);
-    if (statusOrder !== 0) return statusOrder;
-    return new Date(b.updatedAt || b.acceptedAt || b.placedAt || b.createdAt) - new Date(a.updatedAt || a.acceptedAt || a.placedAt || a.createdAt);
-  });
-  res.json({ orders: activeOrders });
+  const sortedOrders = sortDeliveryOrders(activeOrders);
+  res.json({ orders: sortedOrders });
 });
 
 router.put('/:id/status', deliveryAuthRequired, async (req, res) => {

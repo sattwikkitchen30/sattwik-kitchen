@@ -300,3 +300,51 @@ fieldset.profile-section {
   margin-left: 6px;
   align-self: center;
 }
+
+
+/* Delivery Customer Info & Order ID Hierarchy */
+.delivery-customer-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.delivery-customer-name {
+  font-family: Georgia, serif;
+  color: var(--brown);
+  font-size: 22px;
+  font-weight: 700;
+  margin: 0 0 2px;
+  line-height: 1.25;
+}
+
+.delivery-customer-phone {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  margin: 0;
+  line-height: 1.4;
+}
+
+.delivery-customer-email {
+  font-size: 13px;
+  color: #5f5148;
+  margin: 0;
+  line-height: 1.4;
+}
+
+.delivery-customer-email a {
+  color: var(--green);
+  text-decoration: none;
+}
+
+.delivery-customer-email a:hover {
+  text-decoration: underline;
+}
+
+.delivery-order-id {
+  font-size: 12px;
+  font-weight: 600;
+  color: #75675e;
+  margin-top: 4px;
+}

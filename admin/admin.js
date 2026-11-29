@@ -2,6 +2,18 @@ const API_PREFIX = '/api';
 let token = localStorage.getItem('sattwikToken') || '';
 let state = { overview: null, orders: [], products: [], customers: [], custom: null, ordersFulfillment: 'delivery', ordersRequestId: 0, deliveryStatusFilter: '', pickupStatusFilter: '', promotions: [] };
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+function escHtml(value) {
+  return escapeHtml(value);
+}
+
 const DELIVERY_STATUS_FILTERS = [
   { value: '', label: 'All Statuses' },
   { value: 'PENDING', label: 'Pending' },
@@ -577,6 +589,7 @@ function deliveryStatusLabel(status) {
   return ({
     PENDING: 'Pending',
     ACCEPTED: 'Accepted',
+    PACKED: 'Packed',
     OUT_FOR_DELIVERY: 'Out for Delivery',
     DELIVERED: 'Delivered',
     CANCELLED: 'Cancelled',
@@ -672,7 +685,7 @@ function renderAdminFeedbackCell(order, componentType) {
 }
 
 function renderDeliveryStatusOptions(status, includeCancelled = false, canCancel = true) {
-  const values = ['PENDING', 'ACCEPTED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'EXPIRED', 'BREAK'];
+  const values = ['PENDING', 'ACCEPTED', 'PACKED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'EXPIRED', 'BREAK'];
   if (includeCancelled) values.push('CANCELLED');
   return values.map((value) => `<option value="${value}" ${status === value ? 'selected' : ''} ${value === 'CANCELLED' && (!canCancel || ['DELIVERED', 'CANCELLED', 'EXPIRED'].includes(status)) ? 'disabled' : ''}>${deliveryStatusLabel(value)}</option>`).join('');
 }
@@ -751,17 +764,17 @@ function getTiffinRowState(startDate, endDate, order = null, now = new Date()) {
 
   const diffDays = Math.round((finalEnd.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 
-  // Two days before End Date & End Date itself (before delivery completed): Yellow (#fef3c7 / warning)
+  // Two days before End Date & End Date itself: Yellow (#fef3c7 / warning)
   // E.g. End Date 2026-11-24:
   // 2026-11-22 -> diffDays = 2 (Yellow)
   // 2026-11-23 -> diffDays = 1 (Yellow)
-  // 2026-11-24 -> diffDays = 0 (Yellow, until delivery completed which makes orderStatus EXPIRED -> Red)
+  // 2026-11-24 -> diffDays = 0 (Yellow)
   if (diffDays >= 0 && diffDays <= 2) {
     return 'row-warning';
   }
 
-  // If past End Date and order has completed/delivered or legacy caller:
-  if (diffDays < 0 && (!order || orderStatus === 'DELIVERED')) {
+  // If past End Date:
+  if (diffDays < 0) {
     return 'row-expired';
   }
 
@@ -1017,6 +1030,733 @@ function bindTiffinPreparationControls() {
 
 if (window.location.pathname.endsWith('/dashboard.html')) {
   bindTiffinPreparationControls();
+  bindCustomerPreparationControls();
+}
+
+state.customerPreparation = {
+  customers: [],
+  selectedCustomerKey: null,
+  data: null
+};
+
+function groupOrdersByCustomer(orders) {
+  const customerMap = new Map();
+  for (const order of (orders || [])) {
+    const custKey = String(order.customer?._id || order.customer?.name || order.orderId || order._id);
+    if (!customerMap.has(custKey)) {
+      customerMap.set(custKey, {
+        customerKey: custKey,
+        customer: order.customer || {},
+        orders: []
+      });
+    }
+    customerMap.get(custKey).orders.push(order);
+  }
+  return [...customerMap.values()];
+}
+
+function bindCustomerPreparationControls() {
+  const openBtn = document.getElementById('openCustomerPreparationBtn');
+  const backBtn = document.getElementById('backToTiffinPrepBtn');
+  const backToGridBtn = document.getElementById('backToCustomerGridBtn');
+
+  if (openBtn) {
+    openBtn.addEventListener('click', () => {
+      const views = document.querySelectorAll('.view-panel');
+      views.forEach((v) => v.classList.remove('active'));
+      const prepView = document.getElementById('customerPreparationView');
+      if (prepView) prepView.classList.add('active');
+      showCustomerGrid();
+      loadCustomerPreparation();
+    });
+  }
+
+  if (backBtn) {
+    backBtn.addEventListener('click', () => {
+      const views = document.querySelectorAll('.view-panel');
+      views.forEach((v) => v.classList.remove('active'));
+      const tiffinView = document.getElementById('tiffinPreparationView');
+      if (tiffinView) tiffinView.classList.add('active');
+      loadTiffinPreparation();
+    });
+  }
+
+  if (backToGridBtn) {
+    backToGridBtn.addEventListener('click', () => {
+      showCustomerGrid();
+    });
+  }
+}
+
+function showCustomerGrid() {
+  state.customerPreparation.selectedCustomerKey = null;
+  const gridContainer = document.getElementById('customerGridContainer');
+  const detailsContainer = document.getElementById('customerDetailsContainer');
+  if (gridContainer) gridContainer.style.display = 'block';
+  if (detailsContainer) detailsContainer.style.display = 'none';
+}
+
+function showCustomerDetails(customerKey) {
+  state.customerPreparation.selectedCustomerKey = customerKey;
+  const gridContainer = document.getElementById('customerGridContainer');
+  const detailsContainer = document.getElementById('customerDetailsContainer');
+  if (gridContainer) gridContainer.style.display = 'none';
+  if (detailsContainer) detailsContainer.style.display = 'block';
+  renderCustomerPrepDetails(customerKey);
+}
+
+async function loadCustomerPreparation(dateString) {
+  const container = document.getElementById('customerPreparationView');
+  if (!container) return;
+  const dateBadge = document.getElementById('customerPrepDateBadge');
+  const emptyState = document.getElementById('customerPrepEmptyState');
+  const gridContainer = document.getElementById('customerGridContainer');
+  const detailsContainer = document.getElementById('customerDetailsContainer');
+  const statusMessage = document.getElementById('customerPrepStatusMessage');
+  const countEl = document.getElementById('customerPrepCount');
+  const acceptedEl = document.getElementById('customerPrepAcceptedCount');
+  const packedEl = document.getElementById('customerPrepPackedCount');
+
+  try {
+    const query = dateString ? `?date=${encodeURIComponent(dateString)}` : '';
+    const data = await api(`/analytics/customer-preparation${query}`, { cache: 'no-store' });
+    state.customerPreparation.data = data;
+    state.customerPreparation.customers = data.customers || [];
+
+    if (dateBadge) {
+      dateBadge.textContent = data.dateLabel || dateString || 'Today';
+    }
+
+    if (!data.customers || data.customers.length === 0) {
+      if (emptyState) {
+        emptyState.style.display = 'block';
+        const msgP = emptyState.querySelector('p');
+        if (msgP && data.message) msgP.textContent = data.message;
+      }
+      if (gridContainer) gridContainer.style.display = 'none';
+      if (detailsContainer) detailsContainer.style.display = 'none';
+      if (countEl) countEl.textContent = '0';
+      if (acceptedEl) acceptedEl.textContent = '0';
+      if (packedEl) packedEl.textContent = '0';
+      return;
+    }
+
+    if (emptyState) emptyState.style.display = 'none';
+
+    const groups = groupOrdersByCustomer(data.customers);
+    if (countEl) countEl.textContent = String(groups.length);
+    if (acceptedEl) acceptedEl.textContent = String(data.acceptedCount || 0);
+    if (packedEl) packedEl.textContent = String(data.packedCount || 0);
+
+    if (state.customerPreparation.selectedCustomerKey) {
+      const stillExists = groups.some((g) => g.customerKey === state.customerPreparation.selectedCustomerKey);
+      if (stillExists) {
+        showCustomerDetails(state.customerPreparation.selectedCustomerKey);
+      } else {
+        showCustomerGrid();
+      }
+    } else {
+      showCustomerGrid();
+    }
+
+    renderCustomerPrepGrid();
+  } catch (err) {
+    console.error('Failed to load customer preparation:', err);
+    if (statusMessage) {
+      statusMessage.textContent = err.message || 'Failed to load customer preparation.';
+      statusMessage.className = 'form-message error';
+    }
+  }
+}
+
+function renderCustomerPrepGrid() {
+  const gridEl = document.getElementById('customerPrepGrid') || document.getElementById('customerPrepList');
+  if (!gridEl) return;
+  const customers = state.customerPreparation.customers || [];
+  const groups = groupOrdersByCustomer(customers);
+
+  gridEl.innerHTML = groups.map((group) => {
+    const custName = group.customer?.name || 'Customer';
+    const isAllPacked = Array.isArray(group.orders) && group.orders.length > 0 && group.orders.every((o) => o.status === 'PACKED');
+    const packedCardClass = isAllPacked ? ' is-packed' : '';
+    const packedNameClass = isAllPacked ? ' is-packed' : '';
+    const nameStyle = isAllPacked ? ' style="color: #16a34a;"' : '';
+    return `
+      <div class="customer-grid-card${packedCardClass}" data-customer-key="${escapeHtml(group.customerKey)}">
+        <div class="customer-grid-card-name${packedNameClass}"${nameStyle}>${escapeHtml(custName)}</div>
+      </div>
+    `;
+  }).join('');
+
+  gridEl.querySelectorAll('.customer-grid-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      const key = card.dataset.customerKey;
+      showCustomerDetails(key);
+    });
+  });
+}
+
+const renderCustomerPrepList = renderCustomerPrepGrid;
+
+const SATTWIK_LOGO_URL = 'https://res.cloudinary.com/spfurewl/image/upload/v1789330411/sattwik-logo.png';
+
+function getOrderPreparationPdfItems(order, selectedMenu) {
+  if (!order) return [];
+  const items = [];
+  const standardItems = order.standardItems || [];
+  const additionalItems = order.additionalItems || [];
+
+  for (const item of standardItems) {
+    let displayName = item.productName || 'Item';
+    if (selectedMenu) {
+      if (/\bdal\b/i.test(displayName) && selectedMenu.dalOption && selectedMenu.dalOption !== 'Not selected') {
+        displayName = `${selectedMenu.dalOption} (${displayName})`;
+      } else if (/\bcurry\b/i.test(displayName) && selectedMenu.curryOption && selectedMenu.curryOption !== 'Not selected') {
+        displayName = `${selectedMenu.curryOption} (${displayName})`;
+      }
+    }
+    items.push({
+      name: displayName,
+      quantity: Number(item.quantity) || 1
+    });
+  }
+
+  for (const item of additionalItems) {
+    items.push({
+      name: item.productName || 'Additional Item',
+      quantity: Number(item.quantity) || 1
+    });
+  }
+
+  if (items.length === 0 && Array.isArray(order.allItems)) {
+    for (const item of order.allItems) {
+      items.push({
+        name: item.productName || 'Item',
+        quantity: Number(item.quantity) || 1
+      });
+    }
+  }
+
+  return items;
+}
+
+function loadLogoImage() {
+  return new Promise((resolve) => {
+    if (typeof document === 'undefined') return resolve(null);
+    const existing = document.querySelector('.brand img') || document.querySelector('.brand-block img');
+    if (existing && existing.complete && existing.naturalWidth > 0) {
+      return resolve(existing);
+    }
+    const img = new Image();
+    img.crossOrigin = 'Anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = SATTWIK_LOGO_URL;
+  });
+}
+
+function generateStandaloneOrderPdf(order, items) {
+  const pageW = 595.28;
+  const pageH = 841.89;
+  const marginX = 48;
+  const contentW = pageW - marginX * 2;
+  const col1W = contentW - 90;
+  const col2X = marginX + col1W;
+  const col2Center = col2X + 45;
+  const rowH = 30;
+
+  const orderNum = String(order.orderId || order._id || '');
+
+  let y = pageH - 45;
+  const streamOps = [];
+
+  // Sattwik Kitchen Centered Header / Logo text
+  streamOps.push('BT /F2 22 Tf 0.047 0.478 0.384 rg ' + ((pageW - 150) / 2) + ' ' + y + ' Td (Sattwik Kitchen) Tj ET');
+  y -= 18;
+
+  // Thin green divider below logo
+  streamOps.push('0.047 0.478 0.384 RG 1 w ' + marginX + ' ' + y + ' m ' + (marginX + contentW) + ' ' + y + ' l s');
+  y -= 14;
+
+  // Order Details Box (light green background and border)
+  const boxH = 48;
+  const boxY = y - boxH;
+  streamOps.push('0.941 0.992 0.957 rg ' + marginX + ' ' + boxY + ' ' + contentW + ' ' + boxH + ' re f');
+  streamOps.push('0.525 0.937 0.674 RG 1 w ' + marginX + ' ' + boxY + ' ' + contentW + ' ' + boxH + ' re s');
+
+  // Small elegant heading: ORDER DETAILS
+  streamOps.push('0.024 0.373 0.275 rg BT /F2 9.5 Tf ' + ((pageW - 85) / 2) + ' ' + (y - 18) + ' Td (ORDER DETAILS) Tj ET');
+
+  // Order ID clearly beneath heading
+  const orderIdText = 'Order #' + orderNum;
+  const orderIdEstW = orderIdText.length * 8;
+  streamOps.push('0.059 0.09 0.165 rg BT /F2 13.5 Tf ' + ((pageW - orderIdEstW) / 2) + ' ' + (y - 36) + ' Td (' + orderIdText + ') Tj ET');
+  y = boxY - 18;
+
+  // Items Table Header Row (Dark green background with white text)
+  streamOps.push('0.047 0.478 0.384 rg ' + marginX + ' ' + (y - rowH) + ' ' + contentW + ' ' + rowH + ' re f');
+  streamOps.push('0.047 0.478 0.384 RG 1 w ' + marginX + ' ' + (y - rowH) + ' ' + contentW + ' ' + rowH + ' re s');
+
+  // Header column text: ITEM and QUANTITY
+  streamOps.push('1 1 1 rg BT /F2 10.5 Tf ' + (marginX + 16) + ' ' + (y - 19) + ' Td (ITEM) Tj ET');
+  streamOps.push('1 1 1 rg BT /F2 10.5 Tf ' + (col2Center - 24) + ' ' + (y - 19) + ' Td (QUANTITY) Tj ET');
+
+  y -= rowH;
+  const tableTop = y;
+
+  // Table Data Rows
+  (items || []).forEach((item, idx) => {
+    // Alternating very light green and white row backgrounds
+    if (idx % 2 !== 0) {
+      streamOps.push('0.941 0.992 0.957 rg ' + marginX + ' ' + (y - rowH) + ' ' + contentW + ' ' + rowH + ' re f');
+    }
+    // Row separation line
+    streamOps.push('0.82 0.98 0.89 RG 0.75 w ' + marginX + ' ' + (y - rowH) + ' m ' + (marginX + contentW) + ' ' + (y - rowH) + ' l s');
+
+    // Item name
+    const cleanName = String(item.name || '').replace(/[()\\\r\n]/g, '');
+    streamOps.push('0.12 0.16 0.23 rg BT /F1 10 Tf ' + (marginX + 16) + ' ' + (y - 19) + ' Td (' + cleanName + ') Tj ET');
+
+    // Prominent quantity badge
+    const badgeW = 34;
+    const badgeH = 18;
+    const badgeX = col2Center - badgeW / 2;
+    const badgeY = y - 24;
+    streamOps.push('0.863 0.988 0.906 rg ' + badgeX + ' ' + badgeY + ' ' + badgeW + ' ' + badgeH + ' re f');
+    streamOps.push('0.525 0.937 0.674 RG 0.5 w ' + badgeX + ' ' + badgeY + ' ' + badgeW + ' ' + badgeH + ' re s');
+    const qtyStr = String(item.quantity ?? 1);
+    const qtyTextX = col2Center - (qtyStr.length * 3.5);
+    streamOps.push('0.024 0.373 0.275 rg BT /F2 10.5 Tf ' + qtyTextX + ' ' + (y - 19) + ' Td (' + qtyStr + ') Tj ET');
+
+    y -= rowH;
+  });
+
+  const tableHeight = tableTop - y;
+  // Outer table border
+  streamOps.push('0.047 0.478 0.384 RG 1 w ' + marginX + ' ' + y + ' ' + contentW + ' ' + (tableHeight + rowH) + ' re s');
+
+  // Bottom Footer: thin divider and subtle text
+  const footerDividerY = 52;
+  const footerTextY = 38;
+  streamOps.push('0.525 0.937 0.674 RG 0.75 w ' + marginX + ' ' + footerDividerY + ' m ' + (marginX + contentW) + ' ' + footerDividerY + ' l s');
+  const footerStr = 'Sattwik Kitchen | Freshly prepared with care';
+  const footerEstW = footerStr.length * 5.2;
+  streamOps.push('0.02 0.588 0.412 rg BT /F1 8.5 Tf ' + ((pageW - footerEstW) / 2) + ' ' + footerTextY + ' Td (' + footerStr + ') Tj ET');
+
+  const streamContent = streamOps.join('\n');
+  const streamLen = typeof Buffer !== 'undefined'
+    ? Buffer.byteLength(streamContent, 'utf8')
+    : (typeof Blob !== 'undefined' ? new Blob([streamContent]).size : streamContent.length);
+
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + pageW + ' ' + pageH + '] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>\nendobj',
+    '4 0 obj\n<< /Length ' + streamLen + ' >>\nstream\n' + streamContent + '\nendstream\nendobj',
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj',
+    '6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj'
+  ];
+
+  let offset = 9;
+  const xref = ['xref', '0 ' + (objects.length + 1), '0000000000 65535 f '];
+  let body = '%PDF-1.4\n';
+
+  for (let i = 0; i < objects.length; i++) {
+    xref.push(String(offset).padStart(10, '0') + ' 00000 n ');
+    body += objects[i] + '\n';
+    offset = typeof Buffer !== 'undefined'
+      ? Buffer.byteLength(body, 'utf8')
+      : (typeof Blob !== 'undefined' ? new Blob([body]).size : body.length);
+  }
+
+  const startxref = offset;
+  body += xref.join('\n') + '\ntrailer\n<< /Size ' + (objects.length + 1) + ' /Root 1 0 R >>\nstartxref\n' + startxref + '\n%%EOF';
+  return body;
+}
+
+function triggerPdfDownload(pdfData, filename) {
+  if (typeof document === 'undefined') return;
+  const blob = typeof pdfData === 'string'
+    ? new Blob([pdfData], { type: 'application/pdf' })
+    : pdfData;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, 100);
+}
+
+async function generateAndDownloadOrderPdf(order, items, orderNumber) {
+  const filename = `Order-${orderNumber}-Preparation.pdf`;
+  const jsPDFClass = (typeof window !== 'undefined' && window.jspdf && window.jspdf.jsPDF) || (typeof jsPDF !== 'undefined' && jsPDF);
+
+  if (jsPDFClass) {
+    try {
+      const doc = new jsPDFClass({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const pageHeight = doc.internal.pageSize.getHeight();
+      const margin = 48;
+      const contentWidth = pageWidth - margin * 2;
+
+      // 1. Header Design: Centered Sattwik Kitchen Logo (maintaining 3.333 ratio)
+      const logoWidth = 150;
+      const logoHeight = 45;
+      const logoX = (pageWidth - logoWidth) / 2;
+      let currentY = 36;
+
+      const logoImg = await loadLogoImage();
+      if (logoImg) {
+        try {
+          doc.addImage(logoImg, 'PNG', logoX, currentY, logoWidth, logoHeight);
+        } catch (imgErr) {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(22);
+          doc.setTextColor(12, 122, 98);
+          doc.text('Sattwik Kitchen', pageWidth / 2, currentY + 28, { align: 'center' });
+        }
+      } else {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(22);
+        doc.setTextColor(12, 122, 98);
+        doc.text('Sattwik Kitchen', pageWidth / 2, currentY + 28, { align: 'center' });
+      }
+
+      currentY += logoHeight + 8;
+
+      // Thin green divider below the logo
+      doc.setDrawColor(12, 122, 98);
+      doc.setLineWidth(1);
+      doc.line(margin, currentY, margin + contentWidth, currentY);
+
+      currentY += 12;
+
+      // 2. Order Information Section: Subtle light-green background & border
+      const boxHeight = 48;
+      doc.setFillColor(240, 253, 244);
+      doc.roundedRect(margin, currentY, contentWidth, boxHeight, 4, 4, 'F');
+      doc.setDrawColor(167, 243, 208);
+      doc.setLineWidth(1);
+      doc.roundedRect(margin, currentY, contentWidth, boxHeight, 4, 4, 'S');
+
+      // Small elegant heading: ORDER DETAILS
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(6, 95, 70);
+      doc.text('ORDER DETAILS', pageWidth / 2, currentY + 18, { align: 'center' });
+
+      // Order ID clearly beneath the heading
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(13.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text(`Order #${orderNumber}`, pageWidth / 2, currentY + 36, { align: 'center' });
+
+      currentY += boxHeight + 16;
+
+      // 3. Ordered items table:
+      const colItemWidth = contentWidth - 90;
+      const colQtyWidth = 90;
+      const colQtyCenter = margin + colItemWidth + (colQtyWidth / 2);
+      const rowHeight = 30;
+
+      // Dark-green header row with white text
+      doc.setFillColor(12, 122, 98);
+      doc.rect(margin, currentY, contentWidth, rowHeight, 'F');
+      doc.setDrawColor(12, 122, 98);
+      doc.setLineWidth(1);
+      doc.rect(margin, currentY, contentWidth, rowHeight, 'S');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10.5);
+      doc.setTextColor(255, 255, 255);
+      doc.text('ITEM', margin + 16, currentY + 19);
+      doc.text('QUANTITY', colQtyCenter, currentY + 19, { align: 'center' });
+
+      currentY += rowHeight;
+      const tableTop = currentY - rowHeight;
+
+      // Alternating very light green and white row backgrounds
+      (items || []).forEach((item, index) => {
+        const isOdd = index % 2 !== 0;
+        if (isOdd) {
+          doc.setFillColor(240, 253, 244);
+        } else {
+          doc.setFillColor(255, 255, 255);
+        }
+        doc.rect(margin, currentY, contentWidth, rowHeight, 'F');
+
+        // Row separation line
+        doc.setDrawColor(209, 250, 229);
+        doc.setLineWidth(0.75);
+        doc.line(margin, currentY + rowHeight, margin + contentWidth, currentY + rowHeight);
+
+        // Left-aligned item name
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(10);
+        doc.setTextColor(30, 41, 59);
+        const maxTextWidth = colItemWidth - 28;
+        const itemName = String(item.name || '');
+        const wrappedText = doc.splitTextToSize(itemName, maxTextWidth);
+        doc.text(wrappedText, margin + 16, currentY + 19);
+
+        // Visually prominent quantity badge
+        const badgeW = 34;
+        const badgeH = 18;
+        const badgeX = colQtyCenter - badgeW / 2;
+        const badgeY = currentY + (rowHeight - badgeH) / 2;
+
+        doc.setFillColor(220, 252, 231);
+        doc.roundedRect(badgeX, badgeY, badgeW, badgeH, 3, 3, 'F');
+        doc.setDrawColor(134, 239, 172);
+        doc.setLineWidth(0.5);
+        doc.roundedRect(badgeX, badgeY, badgeW, badgeH, 3, 3, 'S');
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10.5);
+        doc.setTextColor(6, 95, 70);
+        doc.text(String(item.quantity ?? 1), colQtyCenter, badgeY + 13, { align: 'center' });
+
+        currentY += rowHeight;
+      });
+
+      // Outer table border
+      doc.setDrawColor(12, 122, 98);
+      doc.setLineWidth(1);
+      doc.rect(margin, tableTop, contentWidth, currentY - tableTop, 'S');
+
+      // 4. Footer: Thin divider and subtle footer text
+      const footerDividerY = pageHeight - 52;
+      doc.setDrawColor(167, 243, 208);
+      doc.setLineWidth(0.75);
+      doc.line(margin, footerDividerY, margin + contentWidth, footerDividerY);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.setTextColor(71, 85, 105);
+      doc.text('Sattwik Kitchen | Freshly prepared with care', pageWidth / 2, pageHeight - 38, { align: 'center' });
+
+      doc.save(filename);
+      return;
+    } catch (pdfErr) {
+      console.error('jsPDF generation failed, falling back to standalone PDF builder:', pdfErr);
+    }
+  }
+
+  const pdfBytes = generateStandaloneOrderPdf(order, items);
+  triggerPdfDownload(pdfBytes, filename);
+}
+
+async function downloadOrderPdf(orderId) {
+  const customers = state.customerPreparation.customers || [];
+  const order = customers.find((o) => String(o._id) === String(orderId) || String(o.orderId) === String(orderId));
+  if (!order) {
+    alert('Order not found.');
+    return;
+  }
+
+  const selectedMenu = state.customerPreparation.data?.selectedMenu;
+  const items = getOrderPreparationPdfItems(order, selectedMenu);
+  const orderNumber = order.orderId || order._id || 'Order';
+
+  await generateAndDownloadOrderPdf(order, items, orderNumber);
+}
+
+function renderCustomerPrepDetails(customerKey = state.customerPreparation.selectedCustomerKey) {
+  const detailsEl = document.getElementById('customerPrepDetails');
+  if (!detailsEl) return;
+  const groups = groupOrdersByCustomer(state.customerPreparation.customers || []);
+  const selectedGroup = groups.find((g) => g.customerKey === customerKey);
+
+  if (!selectedGroup) {
+    detailsEl.innerHTML = '<div class="empty-selection">Customer not found. Please return to the customer grid.</div>';
+    return;
+  }
+
+  const orders = selectedGroup.orders || [];
+  const data = state.customerPreparation.data || {};
+  const selectedMenu = data.selectedMenu || {};
+
+  const ordersHtml = orders.map((order) => {
+    const statusLower = String(order.status || 'accepted').toLowerCase();
+    const statusDisplay = deliveryStatusLabel(order.status);
+    const standardItems = order.standardItems || [];
+    const additionalItems = order.additionalItems || [];
+
+    const standardHtml = standardItems.length ? standardItems.map((item) => {
+      let displayName = item.productName;
+      if (selectedMenu) {
+        if (/\bdal\b/i.test(item.productName) && selectedMenu.dalOption && selectedMenu.dalOption !== 'Not selected') {
+          displayName = `${selectedMenu.dalOption} (${item.productName})`;
+        } else if (/\bcurry\b/i.test(item.productName) && selectedMenu.curryOption && selectedMenu.curryOption !== 'Not selected') {
+          displayName = `${selectedMenu.curryOption} (${item.productName})`;
+        }
+      }
+      return `
+        <div class="customer-prep-item-tile">
+          <span class="customer-prep-item-name">${escapeHtml(displayName)}</span>
+          <span class="customer-prep-item-qty">× ${Number(item.quantity) || 1}</span>
+        </div>
+      `;
+    }).join('') : '<p class="text-muted">Standard items as per package plan.</p>';
+
+    const additionalHtml = additionalItems.length ? `
+      <div style="margin-top: 14px;">
+        <h5 style="margin: 0 0 8px 0; font-size: 13px; font-weight: 700; color: #b45309;">Additional / Extra Items</h5>
+        <div class="customer-prep-items-grid">
+          ${additionalItems.map((item) => `
+            <div class="customer-prep-item-tile additional">
+              <span class="customer-prep-item-name">${escapeHtml(item.productName)}</span>
+              <span class="customer-prep-item-qty">× ${Number(item.quantity) || 1}</span>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    ` : '';
+
+    const customRequestHtml = order.customRequest && order.customRequest.trim() ? `
+      <div class="customer-prep-custom-request">
+        <h4><span>⚠️</span> Special Instructions</h4>
+        <p>${escapeHtml(order.customRequest)}</p>
+      </div>
+    ` : '';
+
+    const isPacked = order.status === 'PACKED';
+    const isDelivered = order.status === 'DELIVERED';
+    const isOut = order.status === 'OUT_FOR_DELIVERY';
+
+    let actionHtml = '';
+    if (isPacked) {
+      actionHtml = `
+        <div class="customer-prep-packed-info">
+          <span>✓</span> Marked as Packed${order.packedAt ? ` at ${new Date(order.packedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Vancouver' })}` : ''}
+        </div>
+        <button type="button" class="btn btn-packed" disabled>✓ Packed</button>
+      `;
+    } else if (isOut) {
+      actionHtml = `
+        <div class="customer-prep-packed-info" style="color: #2563eb;">Out for Delivery</div>
+      `;
+    } else if (isDelivered) {
+      actionHtml = `
+        <div class="customer-prep-packed-info" style="color: #059669;">Delivered</div>
+      `;
+    } else {
+      actionHtml = `
+        <button type="button" class="btn btn-pack mark-order-packed-btn" data-order-id="${escapeHtml(order._id)}" data-order-num="${escapeHtml(order.orderId || '')}">
+          Mark as Packed
+        </button>
+      `;
+    }
+
+    return `
+      <div class="customer-order-block">
+        <div class="customer-order-block-head">
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <h4 class="customer-order-block-title">Order #${escapeHtml(order.orderId || '')}</h4>
+            <span class="badge ${statusLower}" style="font-size: 13px; padding: 5px 12px;">${escapeHtml(statusDisplay)}</span>
+          </div>
+          <button type="button" class="btn btn-secondary download-order-pdf-btn" data-order-id="${escapeHtml(order._id)}" data-order-num="${escapeHtml(order.orderId || '')}" title="Download Order PDF">
+            📥 Download Order
+          </button>
+        </div>
+
+        ${customRequestHtml}
+
+        <div class="customer-prep-plan-box">
+          <h4><span>🍱</span> ${escapeHtml(order.planName || 'Tiffin Package')}</h4>
+          <div class="customer-prep-items-grid">
+            ${standardHtml}
+          </div>
+          ${additionalHtml}
+        </div>
+
+        <div class="customer-prep-action-bar">
+          <div>
+            <small style="color: #64748b;">Status: <strong>${order.status === 'ACCEPTED' ? 'Ready to Pack' : statusDisplay}</strong></small>
+          </div>
+          <div>
+            ${actionHtml}
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  const multipleOrdersInfo = orders.length > 1 ? `
+    <div class="customer-prep-meta-row" style="margin-bottom: 16px;">
+      <div class="customer-prep-meta-item"><strong>Scheduled Orders Today:</strong> ${orders.length}</div>
+    </div>
+  ` : '';
+
+  detailsEl.innerHTML = `
+    <div class="customer-orders-list">
+      ${multipleOrdersInfo}
+      ${ordersHtml}
+    </div>
+  `;
+
+  detailsEl.querySelectorAll('.download-order-pdf-btn').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.preventDefault();
+      const orderId = btn.dataset.orderId;
+      btn.disabled = true;
+      const originalText = btn.innerHTML;
+      btn.innerHTML = '⏳ Generating...';
+      try {
+        await downloadOrderPdf(orderId);
+      } catch (err) {
+        console.error('Failed to download order PDF:', err);
+        alert('Failed to generate PDF. Please try again.');
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = originalText;
+      }
+    });
+  });
+
+  detailsEl.querySelectorAll('.mark-order-packed-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const orderId = btn.dataset.orderId;
+      const orderNum = btn.dataset.orderNum;
+      btn.disabled = true;
+      btn.textContent = 'Packing...';
+
+      try {
+        await api(`/orders/${orderId}/status`, {
+          method: 'PUT',
+          body: JSON.stringify({ status: 'PACKED', fulfillment: 'delivery' })
+        });
+
+        const targetOrder = (state.customerPreparation.customers || []).find((o) => String(o._id) === String(orderId));
+        if (targetOrder) {
+          targetOrder.status = 'PACKED';
+          targetOrder.packedAt = new Date();
+        }
+
+        const data = state.customerPreparation.data;
+        if (data) {
+          data.packedCount = (data.packedCount || 0) + 1;
+          data.acceptedCount = Math.max(0, (data.acceptedCount || 0) - 1);
+          const acceptedEl = document.getElementById('customerPrepAcceptedCount');
+          const packedEl = document.getElementById('customerPrepPackedCount');
+          if (acceptedEl) acceptedEl.textContent = String(data.acceptedCount);
+          if (packedEl) packedEl.textContent = String(data.packedCount);
+        }
+
+        renderCustomerPrepGrid();
+        renderCustomerPrepDetails(customerKey);
+        showAdminToast(`Order #${orderNum || orderId} marked as Packed!`);
+      } catch (err) {
+        alert(err.message || 'Failed to update order status to Packed.');
+        btn.disabled = false;
+        btn.textContent = 'Mark as Packed';
+      }
+    });
+  });
 }
 
 function renderStats(data) {
@@ -1898,6 +2638,40 @@ async function openEditCustomerModal(customerId) {
   }
 }
 
+function openAddCustomerModal() {
+  const modal = document.getElementById('customerAddModal');
+  const form = document.getElementById('customerAddForm');
+  if (form) form.reset();
+  const formMessage = document.getElementById('customerAddMessage');
+  if (formMessage) formMessage.textContent = '';
+  const fieldsSection = document.getElementById('customerAddFormFields');
+  if (fieldsSection) fieldsSection.hidden = false;
+  const successSection = document.getElementById('customerAddSuccessSection');
+  if (successSection) successSection.hidden = true;
+  const tempPassInput = document.getElementById('addCustomerTempPassword');
+  if (tempPassInput) tempPassInput.value = '';
+  const copyFeedback = document.getElementById('copyPasswordFeedback');
+  if (copyFeedback) copyFeedback.textContent = '';
+  if (modal) modal.hidden = false;
+}
+
+function closeAddCustomerModal() {
+  const modal = document.getElementById('customerAddModal');
+  if (modal) modal.hidden = true;
+  const form = document.getElementById('customerAddForm');
+  if (form) form.reset();
+  const formMessage = document.getElementById('customerAddMessage');
+  if (formMessage) formMessage.textContent = '';
+  const fieldsSection = document.getElementById('customerAddFormFields');
+  if (fieldsSection) fieldsSection.hidden = false;
+  const successSection = document.getElementById('customerAddSuccessSection');
+  if (successSection) successSection.hidden = true;
+  const tempPassInput = document.getElementById('addCustomerTempPassword');
+  if (tempPassInput) tempPassInput.value = '';
+  const copyFeedback = document.getElementById('copyPasswordFeedback');
+  if (copyFeedback) copyFeedback.textContent = '';
+}
+
 function closeEditCustomerModal() {
   const modal = document.getElementById('customerEditModal');
   if (modal) modal.hidden = true;
@@ -2040,6 +2814,113 @@ if (window.location.pathname.endsWith('/dashboard.html')) {
   // Close modal when backdrop is clicked
   document.getElementById('customerEditModal')?.addEventListener('click', (e) => {
     if (e.target === e.currentTarget) closeEditCustomerModal();
+  });
+
+  // Add Customer Modal handlers
+  document.getElementById('addCustomerBtn')?.addEventListener('click', openAddCustomerModal);
+  document.getElementById('customerAddCloseBtn')?.addEventListener('click', closeAddCustomerModal);
+  document.getElementById('cancelAddCustomerBtn')?.addEventListener('click', closeAddCustomerModal);
+  document.getElementById('doneAddCustomerBtn')?.addEventListener('click', closeAddCustomerModal);
+  document.getElementById('customerAddModal')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeAddCustomerModal();
+  });
+
+  document.getElementById('copyCustomerTempPasswordBtn')?.addEventListener('click', async () => {
+    const tempPassInput = document.getElementById('addCustomerTempPassword');
+    const feedback = document.getElementById('copyPasswordFeedback');
+    const val = tempPassInput ? tempPassInput.value : '';
+    if (!val) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(val);
+      } else {
+        tempPassInput.select();
+        document.execCommand('copy');
+      }
+      if (feedback) feedback.textContent = 'Password copied to clipboard!';
+    } catch (_err) {
+      if (feedback) feedback.textContent = 'Failed to copy. Please select and copy manually.';
+    }
+  });
+
+  document.getElementById('customerAddForm')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+
+    const nameInput = document.getElementById('addCustomerName');
+    const emailInput = document.getElementById('addCustomerEmail');
+    const phoneInput = document.getElementById('addCustomerPhone');
+    const areaInput = document.getElementById('addCustomerArea');
+    const addressInput = document.getElementById('addCustomerAddress');
+    const formMessage = document.getElementById('customerAddMessage');
+    const createBtn = document.getElementById('createCustomerBtn');
+
+    const name = nameInput ? nameInput.value.trim() : '';
+    const email = emailInput ? emailInput.value.trim() : '';
+    const phone = phoneInput ? phoneInput.value.trim() : '';
+    const area = areaInput ? areaInput.value.trim() : '';
+    const address = addressInput ? addressInput.value.trim() : '';
+
+    if (!name) {
+      if (formMessage) formMessage.textContent = 'Name is required.';
+      return;
+    }
+    if (!email) {
+      if (formMessage) formMessage.textContent = 'Email is required.';
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      if (formMessage) formMessage.textContent = 'Please enter a valid email address.';
+      return;
+    }
+    if (!phone) {
+      if (formMessage) formMessage.textContent = 'Phone number is required.';
+      return;
+    }
+    if (!/^[\d+\-()\s]{7,40}$/.test(phone) || !/\d/.test(phone)) {
+      if (formMessage) formMessage.textContent = 'Please enter a valid phone number.';
+      return;
+    }
+    if (!area) {
+      if (formMessage) formMessage.textContent = 'Area is required.';
+      return;
+    }
+    if (!address) {
+      if (formMessage) formMessage.textContent = 'Address is required.';
+      return;
+    }
+
+    if (createBtn && createBtn.disabled) return;
+    if (createBtn) {
+      createBtn.disabled = true;
+      createBtn.textContent = 'Creating...';
+    }
+    if (formMessage) formMessage.textContent = '';
+
+    try {
+      const response = await api('/customers', {
+        method: 'POST',
+        body: JSON.stringify({ name, email, phone, area, address })
+      });
+
+      const tempPassword = response.temporaryPassword || 'hello@123';
+      const tempPassInput = document.getElementById('addCustomerTempPassword');
+      if (tempPassInput) tempPassInput.value = tempPassword;
+
+      const fieldsSection = document.getElementById('customerAddFormFields');
+      if (fieldsSection) fieldsSection.hidden = true;
+      const successSection = document.getElementById('customerAddSuccessSection');
+      if (successSection) successSection.hidden = false;
+
+      showAdminToast('Customer created successfully.');
+      await renderCustomersTable();
+    } catch (error) {
+      if (formMessage) formMessage.textContent = error.message || 'Could not create customer.';
+    } finally {
+      if (createBtn) {
+        createBtn.disabled = false;
+        createBtn.textContent = 'Create Customer';
+      }
+    }
   });
 
   // Keep name and hidden firstName/lastName in sync
@@ -3944,13 +4825,7 @@ function renderFilteredProductsTable() {
 }
 
 // Simple HTML-escape to prevent XSS when injecting product names into the table
-function escHtml(str) {
-  return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+// Note: Aliased to escapeHtml defined at top of file
 
 // ===============================
 // DELIVERY MEMBER MANAGEMENT
@@ -5559,7 +6434,21 @@ if (typeof module !== 'undefined' && module.exports) {
     populateManualPlanSelect,
     updateManualOrderAmount,
     shiftDateKey,
+    escapeHtml,
+    escHtml,
+    groupOrdersByCustomer,
+    showCustomerGrid,
+    showCustomerDetails,
+    renderCustomerPrepGrid,
     loadTiffinPreparation,
+    loadCustomerPreparation,
+    renderCustomerPrepList,
+    renderCustomerPrepDetails,
+    bindCustomerPreparationControls,
+    SATTWIK_LOGO_URL,
+    getOrderPreparationPdfItems,
+    generateStandaloneOrderPdf,
+    downloadOrderPdf,
     openOrderCommentsModal,
     closeOrderCommentsModal,
     renderOrderCommentsConversation,
@@ -5567,6 +6456,8 @@ if (typeof module !== 'undefined' && module.exports) {
     renderAdminFeedbackCell,
     openEditCustomerModal,
     closeEditCustomerModal,
+    openAddCustomerModal,
+    closeAddCustomerModal,
     renderCustomersTable,
     get currentEditCustomerId() { return currentEditCustomerId; },
     set currentEditCustomerId(v) { currentEditCustomerId = v; }

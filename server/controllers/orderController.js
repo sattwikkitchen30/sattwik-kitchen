@@ -818,8 +818,8 @@ async function createManualOrder(req, res) {
 }
 
 async function listOrders(req, res) {
-  try { await expireSubscriptionOrders(Order, { now: new Date(), app: req.app }); } catch (e) { /* ignore */ }
   try { await resetBreakOrders(Order, { now: new Date(), app: req.app }); } catch (e) { /* ignore */ }
+  try { await expireSubscriptionOrders(Order, { now: new Date(), app: req.app }); } catch (e) { /* ignore */ }
   try { await migrateMixedOrderAmounts(Order); } catch (e) { /* ignore */ }
   const { status, type, area, search, sort = '-createdAt', page = 1, limit = 50, from, to, createdFrom, createdTo, orderDate, fulfillment } = req.query;
   const fulfillmentFilter = String(fulfillment || '').toLowerCase();
@@ -1867,24 +1867,7 @@ async function updateTiffinEndDate(req, res) {
     const onBreak = isOrderOnBreak(order, now);
 
     if (!onBreak) {
-      const DeliveryHistory = mongoose.models.DeliveryHistory || require('../models/DeliveryHistory');
-      let historyRecord = null;
-      try {
-        historyRecord = await DeliveryHistory.findOne({
-          $or: [{ order: order._id }, { orderId: order.orderId }],
-          deliveryDate: startOfDay(order.subscriptionEndDate)
-        });
-      } catch {
-        // ignore
-      }
-
-      const orderDeliveryKey = (order.deliveryStatusDate || order.deliveredAt)
-        ? formatDateKey(order.deliveryStatusDate || order.deliveredAt)
-        : null;
-      const finalDeliveryDoneForNewEnd = Boolean(historyRecord)
-        || (orderDeliveryKey === newEndDateKey && ['DELIVERED', 'EXPIRED'].includes(String(order.status).toUpperCase()) && order.finalDeliveryCompleted);
-
-      if (newEndDateKey && todayKey >= newEndDateKey && finalDeliveryDoneForNewEnd) {
+      if (newEndDateKey && todayKey > newEndDateKey) {
         order.status = 'EXPIRED';
         order.finalDeliveryCompleted = true;
         (order.items || []).forEach((item) => {
@@ -2223,4 +2206,4 @@ async function updateDeliveryRanking(req, res) {
   res.json({ message: 'Delivery ranking updated successfully.', order: populated, deliveryRanking: order.deliveryRanking });
 }
 
-module.exports = { updateDeliveryRanking,  createOrder, createManualOrder, listOrders, getOrder, updateAmount, updateTiffinItems, updateStatus, setOrderBreak, clearOrderBreak, deleteOrder, assignDeliveryMember, updatePickupDate, updateTiffinEndDate, getPayments, addPayment, getOrderComments, addOrderComment };
+module.exports = { updateDeliveryRanking, createOrder, createManualOrder, listOrders, getOrder, updateAmount, updateTiffinItems, updateStatus, setOrderBreak, clearOrderBreak, deleteOrder, assignDeliveryMember, updatePickupDate, updateTiffinEndDate, getPayments, addPayment, getOrderComments, addOrderComment, customerPreparation: require('./analyticsController').customerPreparation };

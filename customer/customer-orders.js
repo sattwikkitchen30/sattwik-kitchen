@@ -4,7 +4,7 @@ const ordersList = document.getElementById('ordersList');
 const ordersMessage = document.getElementById('ordersMessage');
 
 // Delivery subscription status tracker steps
-const deliveryStatusSteps = ['PENDING', 'ACCEPTED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'EXPIRED'];
+const deliveryStatusSteps = ['PENDING', 'ACCEPTED', 'PACKED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'EXPIRED'];
 
 if (!token) window.location.href = `/customer/login.html?return=${encodeURIComponent('/customer/orders.html')}`;
 
@@ -39,6 +39,7 @@ function statusLabel(status) {
   return ({
     PENDING: 'Pending',
     ACCEPTED: 'Accepted',
+    PACKED: 'Packed',
     OUT_FOR_DELIVERY: 'Out for Delivery',
     DELIVERED: 'Delivered',
     CANCELLED: 'Cancelled',
@@ -494,6 +495,7 @@ function renderComponent(component) {
     : status === 'DELIVERED' ? 'status-delivered'
     : status === 'CANCELLED' ? 'status-cancelled'
     : status === 'OUT_FOR_DELIVERY' ? 'status-out'
+    : status === 'PACKED' ? 'status-packed'
     : status === 'ACCEPTED' ? 'status-accepted'
     : 'status-pending';
 

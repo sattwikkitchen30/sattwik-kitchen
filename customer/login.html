@@ -12,7 +12,7 @@
   <main class="customer-shell">
     <a class="customer-brand" href="/"> <img src="https://res.cloudinary.com/spfurewl/image/upload/v1789330411/sattwik-logo.png" alt="Sattwik Kitchen" /></a>
     <div class="customer-card">
-      <div class="customer-tabs"><button class="active" data-auth-tab="signin">Sign In</button><button data-auth-tab="signup">Create Account</button></div>
+      <div id="customerAuthTabs" class="customer-tabs"><button class="active" data-auth-tab="signin">Sign In</button><button data-auth-tab="signup">Create Account</button></div>
       <section data-auth-panel="signin">
         <p class="eyebrow">WELCOME BACK</p><h1>Sign in to place your order</h1><p class="muted">Your cart will stay saved while you sign in.</p>
         <form id="signinForm" class="customer-form">
@@ -32,6 +32,15 @@
           <label>Phone<input id="signupPhone" type="tel" required autocomplete="tel" /></label>
           <label>Password<span class="password-input-wrap"><input id="signupPassword" type="password" required minlength="8" autocomplete="new-password" /><button class="password-toggle" type="button" data-password-toggle aria-label="Show password" aria-pressed="false" title="Show password"><svg class="eye-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"></path><circle cx="12" cy="12" r="3"></circle></svg><svg class="eye-off-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8"></path><path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a15.8 15.8 0 0 1-3.1 3.8M6.2 6.2C3.5 8.1 2 12 2 12s3.6 7 10 7c1 0 1.9-.2 2.8-.5"></path></svg></button></span></label>
           <button class="btn btn-primary" type="submit">Create account</button>
+        </form>
+      </section>
+      <section class="hidden" data-auth-panel="forcePasswordChange">
+        <p class="eyebrow" style="color:#d97706;">ACTION REQUIRED</p><h1>Set your new password</h1><p class="muted">You were assigned a temporary password. Please change it to continue.</p>
+        <form id="forcePasswordChangeForm" class="customer-form">
+          <label>Temporary Password<span class="password-input-wrap"><input id="forceCurrentPassword" type="password" required autocomplete="current-password" /><button class="password-toggle" type="button" data-password-toggle aria-label="Show password" aria-pressed="false" title="Show password"><svg class="eye-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"></path><circle cx="12" cy="12" r="3"></circle></svg><svg class="eye-off-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8"></path><path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a15.8 15.8 0 0 1-3.1 3.8M6.2 6.2C3.5 8.1 2 12 2 12s3.6 7 10 7c1 0 1.9-.2 2.8-.5"></path></svg></button></span></label>
+          <label>New Password<span class="password-input-wrap"><input id="forceNewPassword" type="password" required minlength="8" autocomplete="new-password" /><button class="password-toggle" type="button" data-password-toggle aria-label="Show password" aria-pressed="false" title="Show password"><svg class="eye-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"></path><circle cx="12" cy="12" r="3"></circle></svg><svg class="eye-off-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8"></path><path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a15.8 15.8 0 0 1-3.1 3.8M6.2 6.2C3.5 8.1 2 12 2 12s3.6 7 10 7c1 0 1.9-.2 2.8-.5"></path></svg></button></span></label>
+          <label>Confirm New Password<span class="password-input-wrap"><input id="forceConfirmPassword" type="password" required minlength="8" autocomplete="new-password" /><button class="password-toggle" type="button" data-password-toggle aria-label="Show password" aria-pressed="false" title="Show password"><svg class="eye-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"></path><circle cx="12" cy="12" r="3"></circle></svg><svg class="eye-off-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8"></path><path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a15.8 15.8 0 0 1-3.1 3.8M6.2 6.2C3.5 8.1 2 12 2 12s3.6 7 10 7c1 0 1.9-.2 2.8-.5"></path></svg></button></span></label>
+          <button class="btn btn-primary" type="submit" id="forcePasswordChangeBtn">Update Password & Continue</button>
         </form>
       </section>
       <p id="authMessage" class="form-message" aria-live="polite"></p>

@@ -6,7 +6,8 @@ const TiffinSubscription = require('../models/TiffinSubscription');
 const TiffinMenuSelection = require('../models/TiffinMenuSelection');
 const { dateMatch, TIFFIN_MENU_BY_WEEKDAY } = require('../utils/constants');
 const { parseDateInput, formatDateKey, getWeekdayName, isServiceDay, getMenuForDate, dateLabel, startOfDay, endOfDay, buildPreparationTotals, buildActivePlanCounts, syncExpiredTiffinSubscriptions } = require('../utils/tiffinPreparation');
-const { filterTiffinPreparationSubscriptions } = require('../utils/deliveryStatus');
+const { filterTiffinPreparationSubscriptions, isOrderOnBreak, getOrderServiceDates, resolveDeliveryStatus } = require('../utils/deliveryStatus');
+const { getLegacyOrderTiffinItems, resolvePackageMeta } = require('../utils/tiffinItems');
 const { dateMatch: timezoneAwareDateMatch } = require('../utils/dateFilter');
 
 const money = (n) => Math.round((n || 0) * 100) / 100;
@@ -596,7 +597,245 @@ async function saveTiffinMenuSelection(req, res) {
   res.json({ message: 'Tiffin menu selection saved.', selection });
 }
 
+async function customerPreparation(req, res) {
+  res.set('Cache-Control', 'no-store');
+  const requestedDate = parseDateInput(req.query.date || new Date());
+  const dateKey = formatDateKey(requestedDate);
+  const weekday = getWeekdayName(dateKey);
+  const serviceDay = isServiceDay(dateKey);
+  const menu = getMenuForDate(dateKey);
+  const selection = await TiffinMenuSelection.findOne({ date: dateKey }).lean();
+  const dateStr = dateLabel(dateKey);
+
+  if (!serviceDay) {
+    return res.json({
+      selectedDate: dateKey,
+      weekday,
+      serviceDay: false,
+      dateLabel: dateStr,
+      menu: null,
+      selectedMenu: selection || { date: dateKey, dalOption: 'Not selected', curryOption: 'Not selected' },
+      customers: [],
+      totalCount: 0,
+      packedCount: 0,
+      acceptedCount: 0,
+      message: 'No delivery service on this day.'
+    });
+  }
+
+  await syncExpiredTiffinSubscriptions(new Date());
+
+  const startLimit = endOfDay(dateKey);
+  const endLimit = startOfDay(dateKey);
+
+  // 1. Fetch active subscriptions covering today
+  const subscriptions = await TiffinSubscription.find({
+    status: { $ne: 'CANCELLED' },
+    startDate: { $lte: startLimit },
+    endDate: { $gte: endLimit }
+  }).populate(
+    'orderId',
+    'orderId customer customerId customerSnapshot fulfillment type tiffinItems tiffinItemsCustomized tiffinPlan items status subscriptionStartDate subscriptionEndDate deliveryStatusDate acceptedAt packedAt outForDeliveryAt deliveredAt breakStartDate breakEndDate deliveryAddress customRequest'
+  ).populate('customerId', 'firstName lastName phone email address area').lean();
+
+  // 2. Fetch direct orders active today
+  const directOrders = (mongoose.connection?.readyState === 1 || Order.find !== mongoose.Model.find)
+    ? await Order.find({
+        status: { $in: ['PENDING', 'ACCEPTED', 'PACKED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'confirmed', 'preparing', 'ready', 'delivered', 'pending', 'accepted', 'BREAK'] },
+        $and: [
+          {
+            $or: [
+              { type: 'tiffin' },
+              { fulfillment: { $in: ['delivery', 'mixed'] } },
+              { 'items.fulfillment': 'delivery' }
+            ]
+          },
+          {
+            $or: [
+              {
+                subscriptionStartDate: { $lte: startLimit },
+                subscriptionEndDate: { $gte: endLimit }
+              },
+              {
+                subscriptionStartDate: { $lte: startLimit },
+                subscriptionEndDate: null
+              }
+            ]
+          }
+        ]
+      }).populate('customer', 'firstName lastName phone email address area').lean()
+    : [];
+
+  const knownOrderIds = new Set();
+  const rawOrders = [];
+
+  for (const sub of subscriptions) {
+    const orderDoc = sub.orderId;
+    if (!orderDoc) continue;
+    const subOrderId = orderDoc._id || orderDoc.id;
+    if (subOrderId) knownOrderIds.add(String(subOrderId));
+    if (orderDoc.orderId) knownOrderIds.add(String(orderDoc.orderId));
+    
+    if (!orderDoc.customer && sub.customerId) {
+      orderDoc.customer = sub.customerId;
+    }
+    rawOrders.push(orderDoc);
+  }
+
+  for (const order of directOrders) {
+    const idKey = String(order._id || order.id);
+    const orderNum = order.orderId ? String(order.orderId) : null;
+    if (knownOrderIds.has(idKey) || (orderNum && knownOrderIds.has(orderNum))) {
+      continue;
+    }
+    rawOrders.push(order);
+  }
+
+  // Populate any missing customer docs
+  const customerIdsToFetch = rawOrders
+    .map((o) => (o.customer && typeof o.customer === 'object' && o.customer.firstName) ? null : (o.customer || o.customerId))
+    .filter((id) => id && mongoose.Types.ObjectId.isValid(id));
+
+  if (customerIdsToFetch.length > 0) {
+    const fetchedCustomers = await Customer.find({ _id: { $in: customerIdsToFetch } }).lean();
+    const customerMap = new Map(fetchedCustomers.map((c) => [String(c._id), c]));
+    for (const order of rawOrders) {
+      if (!order.customer || !order.customer.firstName) {
+        const cId = String(order.customer?._id || order.customer || order.customerId || '');
+        if (customerMap.has(cId)) {
+          order.customer = customerMap.get(cId);
+        }
+      }
+    }
+  }
+
+  // 3. Filter eligible orders for today's delivery:
+  // - Exclude Pickup-only orders
+  // - Exclude orders on Break
+  // - Exclude Expired orders
+  // - Exclude Cancelled orders
+  // - Exclude orders not scheduled today
+  // - Exclude orders ALREADY completed today (status Delivered)
+  const eligibleCustomerEntries = [];
+
+  for (const order of rawOrders) {
+    const statusUpper = String(order.status || '').toUpperCase();
+    if (statusUpper === 'CANCELLED') continue;
+    if (isOrderOnBreak(order, requestedDate)) continue;
+
+    // Must have delivery fulfillment
+    const items = Array.isArray(order.items) ? order.items : [];
+    const hasDelivery = (order.fulfillment === 'delivery' || order.fulfillment === 'mixed' || order.type === 'tiffin' || Boolean(order.tiffinPlan?.packageType))
+      && (items.length === 0 || items.some((item) => (item.fulfillment || order.fulfillment) === 'delivery'));
+    if (!hasDelivery) continue;
+
+    // Check service dates
+    const serviceDates = getOrderServiceDates(order);
+    if (serviceDates.length > 0) {
+      const isScheduledToday = serviceDates.some((date) => formatDateKey(date) === dateKey);
+      if (!isScheduledToday) continue;
+    }
+
+    // Resolve delivery status for today
+    const statusOnDate = (statusUpper === 'BREAK' && !isOrderOnBreak(order, requestedDate))
+      ? 'ACCEPTED'
+      : resolveDeliveryStatus(order, requestedDate);
+
+    // Exclude if already completed today (DELIVERED), or expired, break, cancelled
+    if (['DELIVERED', 'EXPIRED', 'BREAK', 'CANCELLED'].includes(statusOnDate)) {
+      continue;
+    }
+
+    if (!['ACCEPTED', 'PACKED', 'OUT_FOR_DELIVERY'].includes(statusOnDate)) {
+      continue;
+    }
+
+    // Resolve customer info
+    const custDoc = (order.customer && typeof order.customer === 'object') ? order.customer : null;
+    const snap = order.customerSnapshot || {};
+    const firstName = custDoc?.firstName || snap.firstName || '';
+    const lastName = custDoc?.lastName || snap.lastName || '';
+    const fullName = [firstName, lastName].filter(Boolean).join(' ').trim() || custDoc?.name || snap.name || 'Valued Customer';
+    const phone = custDoc?.phone || snap.phone || '';
+    const email = custDoc?.email || snap.email || '';
+    const address = custDoc?.address || snap.address || order.deliveryAddress || '';
+    const area = custDoc?.area || snap.area || '';
+
+    // Resolve tiffin items breakdown
+    const tiffinItems = getLegacyOrderTiffinItems(order);
+
+    // Package meta
+    const packageMeta = resolvePackageMeta(order.tiffinPlan) || {};
+    const packageType = order.tiffinPlan?.packageType || packageMeta.packageType || null;
+    const size = order.tiffinPlan?.size || packageMeta.size || null;
+    const planDisplayName = order.tiffinPlan?.displayName
+      || (packageType ? `${packageType === 'curry-only' ? 'Curry-Only Package' : 'Full Meal Package'} (${size ? size.charAt(0).toUpperCase() + size.slice(1) : ''})` : 'Tiffin Plan');
+
+    // Categorize items for kitchen packing
+    const standardPrepItems = [];
+    const additionalItems = [];
+
+    for (const item of tiffinItems) {
+      const isExtra = Boolean(item.isAdditional || (item.additionalQuantity && item.additionalQuantity > 0));
+      if (isExtra) {
+        additionalItems.push({
+          productName: item.productName,
+          quantity: item.quantity,
+          preparationType: item.preparationType || null,
+          size: item.size || null
+        });
+      } else {
+        standardPrepItems.push({
+          productName: item.productName,
+          quantity: item.quantity,
+          preparationType: item.preparationType || null,
+          size: item.size || null
+        });
+      }
+    }
+
+    eligibleCustomerEntries.push({
+      orderId: order.orderId || String(order._id),
+      _id: order._id,
+      status: statusOnDate,
+      packedAt: order.packedAt || null,
+      customRequest: order.customRequest || '',
+      planName: planDisplayName,
+      packageType,
+      size,
+      customer: {
+        _id: custDoc?._id || order.customer || order.customerId || null,
+        name: fullName,
+        firstName,
+        lastName,
+        phone,
+        email,
+        address,
+        area
+      },
+      standardItems: standardPrepItems,
+      additionalItems,
+      allItems: tiffinItems
+    });
+  }
+
+  eligibleCustomerEntries.sort((a, b) => a.customer.name.localeCompare(b.customer.name));
+
+  res.json({
+    selectedDate: dateKey,
+    weekday,
+    serviceDay: true,
+    dateLabel: dateStr,
+    menu,
+    selectedMenu: selection || { date: dateKey, dalOption: 'Not selected', curryOption: 'Not selected' },
+    customers: eligibleCustomerEntries,
+    totalCount: eligibleCustomerEntries.length,
+    packedCount: eligibleCustomerEntries.filter((c) => c.status === 'PACKED').length,
+    acceptedCount: eligibleCustomerEntries.filter((c) => c.status === 'ACCEPTED').length
+  });
+}
+
 module.exports = {
-  overview, revenue, products, categories, customers, orderStatus, tiffins, customOrders, tiffinPreparation, saveTiffinMenuSelection,
+  overview, revenue, products, categories, customers, orderStatus, tiffins, customOrders, tiffinPreparation, saveTiffinMenuSelection, customerPreparation,
   hasEverBeenDeliveredExpression, revenueExpression, revenueEligibleItemsExpression
 };

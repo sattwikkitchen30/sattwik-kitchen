@@ -1,10 +1,123 @@
 const router = require('express').Router();
+const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
 const { authRequired } = require('../middleware/auth');
 const { customerAuthRequired } = require('../middleware/customerAuth');
 const { updateCustomerProfile } = require('./customerAuth');
 const Customer = require('../models/Customer');
 const Order = require('../models/Order');
 const mongoose = require('mongoose');
+
+const DEFAULT_CUSTOMER_PASSWORD = 'hello@123';
+
+router.post('/', authRequired, async (req, res) => {
+  try {
+    const { name, firstName: rawFirstName, lastName: rawLastName, phone: rawPhone, email: rawEmail, area: rawArea, address: rawAddress } = req.body || {};
+
+    let firstName = rawFirstName !== undefined ? String(rawFirstName).trim() : '';
+    let lastName = rawLastName !== undefined ? String(rawLastName).trim() : '';
+
+    if (name !== undefined) {
+      const trimmedName = String(name).trim();
+      if (!trimmedName) {
+        return res.status(400).json({ message: 'Name is required.' });
+      }
+      const parts = trimmedName.split(/\s+/).filter(Boolean);
+      firstName = parts[0] || '';
+      lastName = parts.slice(1).join(' ') || 'Customer';
+    }
+
+    if (!firstName) {
+      return res.status(400).json({ message: 'Name is required.' });
+    }
+
+    const phone = String(rawPhone || '').trim();
+    if (!phone) {
+      return res.status(400).json({ message: 'Phone number is required.' });
+    }
+    if (!/^[\d+\-()\s]{7,40}$/.test(phone) || !/\d/.test(phone)) {
+      return res.status(400).json({ message: 'Please enter a valid phone number.' });
+    }
+
+    const email = String(rawEmail || '').trim().toLowerCase();
+    if (!email) {
+      return res.status(400).json({ message: 'Email address is required.' });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ message: 'Please enter a valid email address.' });
+    }
+
+    const rawAreaValue = rawArea !== undefined ? rawArea : req.body?.deliveryArea;
+    const area = String(rawAreaValue || '').trim();
+    if (!area) {
+      return res.status(400).json({ message: 'Area is required.' });
+    }
+
+    const rawAddressValue = rawAddress !== undefined ? rawAddress : req.body?.deliveryAddress;
+    const address = String(rawAddressValue || '').trim();
+    if (!address) {
+      return res.status(400).json({ message: 'Address is required.' });
+    }
+
+    // Check duplicate customer by email (as per email uniqueness requirements)
+    const existingEmail = await Customer.findOne({ email }).lean();
+    if (existingEmail) {
+      return res.status(409).json({ message: 'A customer with this email address already exists.' });
+    }
+
+    // Assign default temporary password hello@123 and hash it securely
+    const temporaryPassword = DEFAULT_CUSTOMER_PASSWORD;
+    const passwordHash = bcrypt.hashSync(temporaryPassword, 12);
+
+    const customer = new Customer({
+      firstName,
+      lastName: lastName || 'Customer',
+      phone,
+      email,
+      area,
+      address,
+      passwordHash,
+      mustChangePassword: true,
+      tokenVersion: 0
+    });
+
+    await customer.save();
+
+    const customerObj = {
+      _id: customer._id,
+      id: customer._id,
+      firstName: customer.firstName,
+      lastName: customer.lastName,
+      name: `${customer.firstName} ${customer.lastName}`.trim(),
+      phone: customer.phone,
+      email: customer.email,
+      area: customer.area,
+      address: customer.address,
+      deliveryArea: customer.area,
+      deliveryAddress: customer.address,
+      createdAt: customer.createdAt,
+      updatedAt: customer.updatedAt,
+      orders: 0,
+      spent: 0,
+      lastOrder: null
+    };
+
+    return res.status(201).json({
+      message: 'Customer created successfully.',
+      customer: customerObj,
+      temporaryPassword
+    });
+  } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({ message: 'A customer with this email address already exists.' });
+    }
+    if (err.name === 'ValidationError') {
+      return res.status(400).json({ message: Object.values(err.errors).map((e) => e.message).join(', ') });
+    }
+    console.error('[customers] Add customer failed:', err.message);
+    return res.status(500).json({ message: 'Could not create customer.' });
+  }
+});
 
 router.get('/', authRequired, async (req, res) => {
   const { search, area, page = 1, limit = 15 } = req.query;

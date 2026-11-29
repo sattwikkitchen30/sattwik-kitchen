@@ -10,6 +10,8 @@ const LEGACY_STATUS = {
   confirmed: 'ACCEPTED',
   preparing: 'ACCEPTED',
   ready: 'ACCEPTED',
+  PACKED: 'PACKED',
+  packed: 'PACKED',
   OUT_FOR_DELIVERY: 'OUT_FOR_DELIVERY',
   DELIVERED: 'DELIVERED',
   delivered: 'DELIVERED',
@@ -138,8 +140,8 @@ async function transitionOrderStatus(Order, order, requestedStatus, options = {}
   if (options.actor === 'delivery' && !['OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'].includes(requested)) {
     return { error: { status: 400, message: 'Delivery members cannot set this status.' } };
   }
-  if (requested === 'ACCEPTED' && options.actor !== 'admin') {
-    return { error: { status: 403, message: 'Only an admin can accept an order.' } };
+  if (['ACCEPTED', 'PACKED'].includes(requested) && options.actor !== 'admin') {
+    return { error: { status: 403, message: `Only an admin can set ${requested.toLowerCase()} status.` } };
   }
 
   const filter = {
@@ -196,23 +198,12 @@ async function transitionOrderStatus(Order, order, requestedStatus, options = {}
         update.$set.subscriptionEndDate = dates.endDate;
       }
     }
+    if (requested === 'PACKED') update.$set.packedAt = now;
     if (requested === 'OUT_FOR_DELIVERY') update.$set.outForDeliveryAt = now;
     if (requested === 'DELIVERED') {
       if (transition.scope === 'delivery' || transition.isPickupOnly) {
         update.$set.deliveredAt = now;
         update.$set.firstDeliveredAt = order.firstDeliveredAt || order.deliveredAt || now;
-      }
-      if (transition.scope === 'delivery') {
-        const { formatDateKey } = require('./tiffinPreparation');
-        const isSubscription = order.type === 'tiffin' || Boolean(order?.tiffinPlan?.packageType) || (order.items || []).some((i) => i.fulfillment === 'delivery');
-        const serviceDates = getOrderServiceDates(order);
-        const endDate = order.subscriptionEndDate || (serviceDates.length ? serviceDates[serviceDates.length - 1] : null);
-        const endDateKey = endDate ? formatDateKey(endDate) : null;
-        const todayKey = formatDateKey(now);
-        if (isSubscription && endDateKey && todayKey >= endDateKey) {
-          update.$set.status = 'EXPIRED';
-          update.$set.finalDeliveryCompleted = true;
-        }
       }
     }
   }

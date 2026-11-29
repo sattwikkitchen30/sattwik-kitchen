@@ -14,6 +14,7 @@
   </script>
   <link rel="stylesheet" href="admin.css" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 </head>
 <body class="dashboard-body">
   <div id="adminDateSaveToast" class="admin-date-save-toast" role="status" aria-live="polite" hidden></div>
@@ -234,7 +235,12 @@
 
     <section id="customersView" class="view-panel">
       <div class="panel card">
-        <div class="panel-head"><h3>Customers</h3></div>
+        <div class="panel-head">
+          <h3>Customers</h3>
+          <div class="customers-actions">
+            <button id="addCustomerBtn" class="btn btn-primary" type="button">+ Add Customer</button>
+          </div>
+        </div>
         <div id="customersTable" class="table-shell large"></div>
       </div>
     </section>
@@ -288,7 +294,12 @@
 
     <section id="tiffinPreparationView" class="view-panel">
       <div class="panel card">
-        <div class="panel-head"><h3>Tiffin Preparation</h3></div>
+        <div class="panel-head">
+          <h3>Tiffin Preparation</h3>
+          <div class="tiffin-prep-header-actions">
+            <button id="openCustomerPreparationBtn" type="button" class="btn btn-primary">Customer Preparation</button>
+          </div>
+        </div>
         <div class="tiffin-prep-toolbar">
           <button id="prepPrevDay" type="button" class="btn btn-secondary">Previous Day</button>
           <div id="prepDateLabel" class="prep-date-label">Monday, September 29, 2026</div>
@@ -300,6 +311,46 @@
         </div>
         <p id="prepStatusMessage" class="form-message" aria-live="polite"></p>
         <div id="tiffinPreparationContent"></div>
+      </div>
+    </section>
+
+    <section id="customerPreparationView" class="view-panel">
+      <div class="panel card">
+        <div class="panel-head customer-prep-panel-head">
+          <div class="customer-prep-title-area">
+            <button id="backToTiffinPrepBtn" type="button" class="btn btn-secondary back-btn">&larr; Back to Tiffin Preparation</button>
+            <h3 class="customer-prep-heading">Customer Preparation</h3>
+          </div>
+          <div class="customer-prep-date-wrapper">
+            <span id="customerPrepDateBadge" class="customer-prep-date-badge"></span>
+          </div>
+        </div>
+
+        <p id="customerPrepStatusMessage" class="form-message" aria-live="polite"></p>
+
+        <div id="customerPrepEmptyState" class="empty-state customer-prep-empty" style="display: none;">
+          <div class="empty-icon">&#127858;</div>
+          <h4>No Deliveries Scheduled for Today</h4>
+          <p>There are no active customer deliveries scheduled for today.</p>
+        </div>
+
+        <div id="customerGridContainer" class="customer-grid-container" style="display: none;">
+          <div class="customer-grid-toolbar">
+            <h4 class="customer-grid-title">Scheduled Customers (<span id="customerPrepCount">0</span>)</h4>
+            <div class="customer-prep-summary-pills">
+              <span class="prep-pill pill-accepted"><span id="customerPrepAcceptedCount">0</span> Accepted</span>
+              <span class="prep-pill pill-packed"><span id="customerPrepPackedCount">0</span> Packed</span>
+            </div>
+          </div>
+          <div id="customerPrepGrid" class="customer-prep-grid"></div>
+        </div>
+
+        <div id="customerDetailsContainer" class="customer-details-container" style="display: none;">
+          <div class="customer-details-toolbar">
+            <button id="backToCustomerGridBtn" type="button" class="btn btn-secondary back-btn">&larr; Back to Customers</button>
+          </div>
+          <div id="customerPrepDetails" class="customer-prep-details"></div>
+        </div>
       </div>
     </section>
 
@@ -838,6 +889,70 @@
           <p id="paymentFormMessage" class="form-message" aria-live="polite"></p>
         </form>
       </div>
+    </div>
+  </div>
+
+  <!-- =====================================================================
+       Customer add modal
+       ===================================================================== -->
+  <div id="customerAddModal" class="modal-backdrop" aria-modal="true" role="dialog" aria-labelledby="customerAddTitle" hidden>
+    <div class="modal-shell customer-edit-modal">
+      <div class="modal-header">
+        <h3 id="customerAddTitle">Add Customer</h3>
+        <button type="button" class="modal-close" id="customerAddCloseBtn" aria-label="Close">&times;</button>
+      </div>
+      <form id="customerAddForm" class="stacked-form" novalidate>
+        <div id="customerAddFormFields">
+          <label>
+            Name
+            <input id="addCustomerName" name="name" type="text" required autocomplete="name" placeholder="Full name" />
+          </label>
+          <label>
+            Email
+            <input id="addCustomerEmail" name="email" type="email" required autocomplete="email" placeholder="Email address" />
+          </label>
+          <label>
+            Phone Number
+            <input id="addCustomerPhone" name="phone" type="tel" required autocomplete="tel" placeholder="Phone number" />
+          </label>
+          <label>
+            Area
+            <input id="addCustomerArea" name="area" type="text" required autocomplete="address-level2" placeholder="Delivery area" />
+          </label>
+          <label>
+            Address
+            <input id="addCustomerAddress" name="address" type="text" required autocomplete="street-address" placeholder="Full address" />
+          </label>
+          <div style="display:flex;gap:10px;margin-top:12px">
+            <button type="submit" class="btn btn-primary" id="createCustomerBtn">Create Customer</button>
+            <button type="button" class="btn btn-secondary" id="cancelAddCustomerBtn">Cancel</button>
+          </div>
+        </div>
+
+        <div id="customerAddSuccessSection" class="customer-add-success" hidden>
+          <div class="customer-add-success-banner">
+            <span class="success-badge">Customer Created Successfully</span>
+          </div>
+          <p class="muted" style="margin: 8px 0 12px 0; font-size: 13px;">
+            A temporary password has been generated for this customer. They must change it upon their first login.
+          </p>
+          <div class="temp-password-box">
+            <span class="temp-password-label">Temporary Password:</span>
+            <div class="temp-password-row">
+              <input id="addCustomerTempPassword" type="text" readonly class="temp-password-input" />
+              <button type="button" id="copyCustomerTempPasswordBtn" class="btn btn-secondary copy-btn" title="Copy to clipboard">
+                Copy Password
+              </button>
+            </div>
+            <span id="copyPasswordFeedback" class="copy-feedback" aria-live="polite"></span>
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-top:16px">
+            <button type="button" class="btn btn-primary" id="doneAddCustomerBtn">Done</button>
+          </div>
+        </div>
+
+        <p id="customerAddMessage" class="form-message" aria-live="polite"></p>
+      </form>
     </div>
   </div>
 

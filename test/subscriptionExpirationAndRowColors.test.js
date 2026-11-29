@@ -120,7 +120,7 @@ describe('Subscription Expiration & Admin Orders Row Colours', () => {
     assert.equal(expiredCount, 0, 'expireSubscriptionOrders must not expire uncompleted final delivery');
   });
 
-  it('2. End Date is today and final delivery is completed: transitions to EXPIRED, row turns red', async () => {
+  it('2. End Date is today: order remains in active status upon delivery; transitions to EXPIRED strictly when Current Date > End Date', async () => {
     const nov24 = new Date('2026-11-24T18:00:00Z');
     const order = makeTestOrder({
       subscriptionEndDate: new Date('2026-11-24T12:00:00Z'),
@@ -128,7 +128,7 @@ describe('Subscription Expiration & Admin Orders Row Colours', () => {
       deliveryStatusDate: nov24
     });
 
-    // Simulate transition to DELIVERED via transitionOrderStatus
+    // Simulate transition to DELIVERED via transitionOrderStatus on End Date (Nov 24)
     const mockModel = {
       findOneAndUpdate: (filter, update) => {
         const updated = {
@@ -147,17 +147,24 @@ describe('Subscription Expiration & Admin Orders Row Colours', () => {
     });
 
     assert.ok(result.order);
-    assert.equal(result.order.status, 'EXPIRED', 'Status must transition to EXPIRED when final delivery completes on End Date');
-    assert.equal(result.order.finalDeliveryCompleted, true);
+    assert.equal(result.order.status, 'DELIVERED', 'Status remains DELIVERED on End Date (not prematurely EXPIRED)');
     assert.equal(result.order.items[0].deliveryStatus, 'DELIVERED');
 
-    // Verify row colour turns red
-    const rowState = getTiffinRowState(result.order.subscriptionStartDate, result.order.subscriptionEndDate, result.order, nov24);
-    assert.equal(rowState, 'row-expired', 'Completed final delivery row must be row-expired (red)');
+    // On End Date itself, row warning applies
+    const rowStateNov24 = getTiffinRowState(result.order.subscriptionStartDate, result.order.subscriptionEndDate, result.order, nov24);
+    assert.equal(rowStateNov24, 'row-warning', 'End date itself shows row-warning');
+
+    // Day after End Date (Nov 25: Current Date > End Date)
+    const nov25 = new Date('2026-11-25T18:00:00Z');
+    const resolvedStatusNov25 = resolveDeliveryStatus(result.order, nov25);
+    assert.equal(resolvedStatusNov25, 'EXPIRED', 'Status resolves to EXPIRED when Current Date > End Date');
+
+    const rowStateNov25 = getTiffinRowState(result.order.subscriptionStartDate, result.order.subscriptionEndDate, result.order, nov25);
+    assert.equal(rowStateNov25, 'row-expired', 'Row turns row-expired (red) when Current Date > End Date');
   });
 
   it('3. Admin extends End Date: restores EXPIRED back to ACCEPTED, resumes scheduling, allows assignment', async () => {
-    // Order was expired on Nov 19
+    // Order was expired because End Date was Nov 19 and today is Nov 20
     const order = makeTestOrder({
       subscriptionEndDate: new Date('2026-11-19T12:00:00Z'),
       status: 'EXPIRED',
@@ -172,10 +179,7 @@ describe('Subscription Expiration & Admin Orders Row Colours', () => {
     // Check resolution
     order.subscriptionEndDate = newEndDate;
 
-    // Delivery for Nov 24 has not been completed
-    assert.equal(isFinalDeliveryCompleted(order, newEndDate), false);
-
-    // resolveDeliveryStatus restores to ACCEPTED
+    // resolveDeliveryStatus restores to ACCEPTED because today (Nov 20) <= newEndDate (Nov 24)
     const resolved = resolveDeliveryStatus(order, today);
     assert.equal(resolved, 'ACCEPTED', 'Extended subscription must resolve to ACCEPTED');
 
@@ -186,28 +190,29 @@ describe('Subscription Expiration & Admin Orders Row Colours', () => {
     assert.equal(rowState, '', 'Nov 20 with End Date Nov 24 (4 days away) must have normal background');
   });
 
-  it('4. Admin shortens End Date: recalculates expiration based on actual final delivery completion', () => {
-    const today = new Date('2026-11-24T18:00:00Z');
-
-    // Case A: Shortened to a date that was already delivered
-    const deliveredOrder = makeTestOrder({
-      subscriptionEndDate: new Date('2026-11-20T12:00:00Z'),
-      status: 'DELIVERED',
-      deliveryStatusDate: new Date('2026-11-20T12:00:00Z'),
-      finalDeliveryCompleted: true
-    });
-    assert.equal(isFinalDeliveryCompleted(deliveredOrder, deliveredOrder.subscriptionEndDate), true);
-    assert.equal(resolveDeliveryStatus(deliveredOrder, today), 'EXPIRED');
-
-    // Case B: Shortened to a date that was NOT delivered
-    const undeliveredOrder = makeTestOrder({
-      subscriptionEndDate: new Date('2026-11-20T12:00:00Z'),
+  it('4. Expiration date boundary test: Current Date = End Date vs Current Date > End Date without requiring delivery history', async () => {
+    // End Date: 2026-11-25
+    const endDate = new Date('2026-11-25T12:00:00Z');
+    const order = makeTestOrder({
+      subscriptionEndDate: endDate,
       status: 'ACCEPTED',
-      deliveryStatusDate: new Date('2026-11-18T12:00:00Z'),
       finalDeliveryCompleted: false
     });
-    assert.equal(isFinalDeliveryCompleted(undeliveredOrder, undeliveredOrder.subscriptionEndDate), false);
-    assert.equal(resolveDeliveryStatus(undeliveredOrder, today), 'ACCEPTED');
+
+    // Nov 25 in Vancouver: Current Date = End Date -> NOT Expired
+    const nov25 = new Date('2026-11-25T18:00:00Z');
+    assert.equal(formatDateKey(nov25), '2026-11-25');
+    assert.equal(resolveDeliveryStatus(order, nov25), 'ACCEPTED', 'Current Date = End Date must NOT be EXPIRED');
+
+    // Nov 26 in Vancouver: Current Date > End Date -> EXPIRED (even without delivery history/completion)
+    const nov26 = new Date('2026-11-26T18:00:00Z');
+    assert.equal(formatDateKey(nov26), '2026-11-26');
+    assert.equal(resolveDeliveryStatus(order, nov26), 'EXPIRED', 'Current Date > End Date must be EXPIRED regardless of delivery history');
+
+    // Nov 27 in Vancouver: Current Date > End Date -> EXPIRED
+    const nov27 = new Date('2026-11-27T18:00:00Z');
+    assert.equal(formatDateKey(nov27), '2026-11-27');
+    assert.equal(resolveDeliveryStatus(order, nov27), 'EXPIRED', 'Current Date > End Date must be EXPIRED');
   });
 
   it('5. Two days before End Date: Yellow (#fef3c7 / row-warning)', () => {

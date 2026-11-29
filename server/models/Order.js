@@ -6,7 +6,7 @@ const itemSchema = new mongoose.Schema({
   productName: { type: String, required: true },
   category: { type: String, default: 'General' },
   fulfillment: { type: String, enum: ['pickup', 'delivery'], default: 'pickup' },
-  deliveryStatus: { type: String, enum: ['PENDING', 'ACCEPTED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED', 'EXPIRED', 'BREAK'], default: null },
+  deliveryStatus: { type: String, enum: ['PENDING', 'ACCEPTED', 'PACKED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED', 'EXPIRED', 'BREAK'], default: null },
   priceAtPurchase: { type: Number, required: true, min: 0 },
   quantity: { type: Number, required: true, min: 1 },
   subtotal: { type: Number, required: true, min: 0 }
@@ -108,6 +108,7 @@ const orderSchema = new mongoose.Schema({
   deliveryRanking: { type: Number, default: null, min: 1 },
   placedAt: { type: Date, default: Date.now },
   acceptedAt: { type: Date, default: null },
+  packedAt: { type: Date, default: null },
   outForDeliveryAt: { type: Date, default: null },
   deliveredAt: { type: Date, default: null },
   firstDeliveredAt: { type: Date, default: null },

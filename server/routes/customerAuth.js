@@ -13,12 +13,14 @@ function publicCustomer(customer) {
     id: customer._id,
     firstName: customer.firstName,
     lastName: customer.lastName,
+    name: [customer.firstName, customer.lastName].filter(Boolean).join(' ') || 'Customer',
     email: customer.email,
     phone: customer.phone,
     address: customer.address || '',
     area: customer.area || '',
     deliveryAddress: customer.address || '',
-    deliveryArea: customer.area || ''
+    deliveryArea: customer.area || '',
+    mustChangePassword: Boolean(customer.mustChangePassword)
   };
 }
 
@@ -181,6 +183,46 @@ async function updateCustomerProfile(req, res) {
 
 router.put('/profile', customerAuthRequired, updateCustomerProfile);
 router.put('/me', customerAuthRequired, updateCustomerProfile);
+
+router.post('/change-password', customerAuthRequired, async (req, res) => {
+  try {
+    const { currentPassword, newPassword, confirmPassword } = req.body || {};
+    const next = String(newPassword || '');
+    const confirm = confirmPassword === undefined ? next : String(confirmPassword);
+
+    if (!String(currentPassword || '')) return res.status(400).json({ message: 'Current password is required.' });
+    if (next.length < 8) {
+      return res.status(400).json({ message: 'New password must be at least 8 characters long.' });
+    }
+    if (next !== confirm) return res.status(400).json({ message: 'New passwords do not match.' });
+
+    const customer = await Customer.findById(req.customer._id).select('+passwordHash');
+    if (!customer) return res.status(401).json({ message: 'Customer account no longer exists.' });
+
+    if (!customer.passwordHash || !bcrypt.compareSync(String(currentPassword), customer.passwordHash)) {
+      return res.status(401).json({ message: 'Current password is incorrect.' });
+    }
+    if (bcrypt.compareSync(next, customer.passwordHash)) {
+      return res.status(400).json({ message: 'New password must be different from current password.' });
+    }
+
+    customer.passwordHash = bcrypt.hashSync(next, 12);
+    customer.passwordChangedAt = new Date();
+    customer.mustChangePassword = false;
+    customer.tokenVersion = (customer.tokenVersion || 0) + 1;
+    await customer.save();
+
+    const freshToken = signCustomerToken(customer);
+    res.json({
+      message: 'Password updated successfully.',
+      customer: publicCustomer(customer),
+      token: freshToken
+    });
+  } catch (err) {
+    console.error('[customerAuth] change password failed:', err.message);
+    res.status(500).json({ message: 'Could not update password.' });
+  }
+});
 
 router.updateCustomerProfile = updateCustomerProfile;
 module.exports = router;

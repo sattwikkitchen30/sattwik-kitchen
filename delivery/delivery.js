@@ -70,19 +70,20 @@ function deliveryStatusLabel(status) {
   return ({
     PENDING: 'Pending',
     ACCEPTED: 'Accepted',
+    PACKED: 'Packed',
     OUT_FOR_DELIVERY: 'Out for Delivery',
     DELIVERED: 'Delivered'
   })[status] || status;
 }
 function orderCard(order) {
-  const next = { ACCEPTED: 'OUT_FOR_DELIVERY', OUT_FOR_DELIVERY: 'DELIVERED' }[order.status];
+  const next = { PACKED: 'OUT_FOR_DELIVERY', OUT_FOR_DELIVERY: 'DELIVERED' }[order.status];
   const actionText = { OUT_FOR_DELIVERY: 'Start Delivery', DELIVERED: 'Mark as Delivered' }[next];
   const customer = order.customer || order.customerSnapshot || {};
   const customerName = [customer.firstName, customer.lastName].filter(Boolean).join(' ').trim() || customer.name || 'Customer';
   const customerPhone = customer.phone ? escapeHtml(customer.phone) : '';
   const customerEmail = customer.email ? escapeHtml(customer.email) : '';
   const orderId = order.orderId ? escapeHtml(order.orderId) : escapeHtml(order._id || '');
-  const activeLabel = ['ACCEPTED', 'OUT_FOR_DELIVERY'].includes(order.status) ? '<strong class="active-delivery-label">MY ACTIVE DELIVERY</strong>' : '';
+  const activeLabel = ['OUT_FOR_DELIVERY'].includes(order.status) ? '<strong class="active-delivery-label">MY ACTIVE DELIVERY</strong>' : '';
   const acceptedTime = order.acceptedAt ? `<div><strong>Accepted</strong><br>${new Date(order.acceptedAt).toLocaleString('en-US', { timeZone: 'America/Vancouver' })}</div>` : '';
   const terminal = ['DELIVERED', 'CANCELLED'].includes(order.status) || Boolean(order.firstDeliveredAt || order.deliveredAt);
   const isDelivered = String(order.status || '').toUpperCase() === 'DELIVERED';

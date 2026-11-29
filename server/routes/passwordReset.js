@@ -246,6 +246,9 @@ async function handleResetPassword(req, res) {
     account.passwordHash = bcrypt.hashSync(newPass, 12);
     account.passwordChangedAt = new Date();
     account.tokenVersion = (account.tokenVersion || 0) + 1;
+    if (account.mustChangePassword) {
+      account.mustChangePassword = false;
+    }
     await account.save();
 
     // Invalidate any other active reset tokens for this account

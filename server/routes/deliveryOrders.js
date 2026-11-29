@@ -11,7 +11,7 @@ router.get('/', deliveryAuthRequired, async (req, res) => {
   // Only show orders assigned to this delivery member
   const orders = await Order.find({
     deliveryMemberId: req.deliveryMember._id,
-    status: { $in: ['PENDING', 'ACCEPTED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'] },
+    status: { $in: ['PENDING', 'ACCEPTED', 'PACKED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'] },
     'items.fulfillment': 'delivery'
   }).populate('customer', 'firstName lastName phone email address area').lean();
 

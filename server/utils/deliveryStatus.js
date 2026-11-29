@@ -73,6 +73,10 @@ function resolveDeliveryStatus(order, now = new Date()) {
   let status = String(order?.status || deliveryItem?.deliveryStatus || 'PENDING').toUpperCase();
   if (status === 'CANCELLED') return status;
 
+  if (isOrderOnBreak(order, now)) {
+    return 'BREAK';
+  }
+
   const todayKey = formatDateKey(now);
   const endKey = order?.breakEndDate ? formatDateKey(order.breakEndDate) : null;
 
@@ -90,17 +94,11 @@ function resolveDeliveryStatus(order, now = new Date()) {
   const endDateKey = endDate ? formatDateKey(endDate) : null;
 
   if (isSubscription && endDateKey) {
-    if (todayKey < endDateKey) {
-      if (status === 'EXPIRED') {
-        status = 'ACCEPTED';
-      }
-    } else {
-      if (isFinalDeliveryCompleted(order, endDate)) {
-        return 'EXPIRED';
-      }
-      if (status === 'EXPIRED') {
-        status = 'ACCEPTED';
-      }
+    if (todayKey > endDateKey) {
+      return 'EXPIRED';
+    }
+    if (status === 'EXPIRED') {
+      status = 'ACCEPTED';
     }
   }
 
@@ -114,6 +112,7 @@ function resolveDeliveryStatus(order, now = new Date()) {
   const recordedDate = order.deliveryStatusDate
     || (status === 'DELIVERED' ? order.deliveredAt : null)
     || (status === 'OUT_FOR_DELIVERY' ? order.outForDeliveryAt : null)
+    || (status === 'PACKED' ? order.packedAt : null)
     || (status === 'ACCEPTED' ? order.acceptedAt : null);
   const recordedDateKey = formatDateKey(recordedDate);
   return !recordedDateKey || recordedDateKey < todayKey ? 'ACCEPTED' : status;
@@ -158,7 +157,7 @@ function isTiffinPreparationEligible(order, serviceDate) {
   const statusOnDate = (String(order.status || '').toUpperCase() === 'BREAK' && !isOrderOnBreak(order, serviceDate))
     ? 'ACCEPTED'
     : resolveDeliveryStatus(order, serviceDate);
-  return ['ACCEPTED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'EXPIRED'].includes(statusOnDate);
+  return ['ACCEPTED', 'PACKED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'EXPIRED'].includes(statusOnDate);
 }
 
 function filterTiffinPreparationSubscriptions(subscriptions, serviceDate) {

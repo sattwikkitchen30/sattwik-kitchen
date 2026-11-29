@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 const { DateTime } = require('luxon');
 const { addDays, endOfDay, formatDateKey, isServiceDay, startOfDay, getSubscriptionServiceDates } = require('./tiffinPreparation');
-const { getCurrentServiceDate, getOrderServiceDates, isFinalDeliveryCompleted } = require('./deliveryStatus');
+const { getCurrentServiceDate, getOrderServiceDates, isFinalDeliveryCompleted, isOrderOnBreak } = require('./deliveryStatus');
 const { emitOrderUpdate } = require('./orderEvents');
 
 const BUSINESS_TIMEZONE = process.env.BUSINESS_TIMEZONE || 'America/Vancouver';
@@ -79,6 +79,8 @@ async function expireSubscriptionOrders(Order, { now = new Date(), app } = {}) {
 
   let expiredCount = 0;
   for (const order of candidates || []) {
+    if (isOrderOnBreak(order, now)) continue;
+
     const items = Array.isArray(order.items) ? order.items : [];
     const isPickupOnly = (items.length > 0 && items.every((i) => i.fulfillment === 'pickup'))
       || (order.fulfillment === 'pickup' && !items.some((i) => i.fulfillment === 'delivery'));
@@ -90,10 +92,7 @@ async function expireSubscriptionOrders(Order, { now = new Date(), app } = {}) {
       || (order.subscriptionStartDate ? getSubscriptionServiceDates(order.subscriptionStartDate).endDate : null);
     const endDateKey = endDate ? formatDateKey(endDate) : null;
 
-    if (endDateKey && todayKey >= endDateKey) {
-      if (!isFinalDeliveryCompleted(order, endDate)) {
-        continue;
-      }
+    if (endDateKey && todayKey > endDateKey) {
       const hasDeliveryItems = items.some((i) => i.fulfillment === 'delivery');
       const isDelivered = order.status === 'DELIVERED' || items.find((i) => i.fulfillment === 'delivery')?.deliveryStatus === 'DELIVERED';
 
@@ -172,14 +171,13 @@ async function resetDeliveredOrders(Order, { now = new Date(), app } = {}) {
     const serviceDate = getCurrentServiceDate(order, now);
     if (!serviceDate || formatDateKey(serviceDate) !== todayKey) continue;
 
-    // Check if this is the final service day or past it
+    // Check if this order is past the final service day
     const endDate = order.subscriptionEndDate;
     const endDateKey = endDate ? formatDateKey(endDate) : null;
-    const isFinalDay = endDateKey && todayKey >= endDateKey;
+    const isPastEnd = endDateKey && todayKey > endDateKey;
 
-    // If this is the final service day (or past it) and it's delivered, mark subscription as expired
-    // instead of resetting to ACCEPTED
-    if (isFinalDay) {
+    // If past the end date, mark subscription as expired instead of resetting to ACCEPTED
+    if (isPastEnd) {
       const updateQuery2 = Order.findOneAndUpdate({
         _id: order._id,
         status: order.status,

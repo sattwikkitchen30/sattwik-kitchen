@@ -827,14 +827,19 @@ async function listOrders(req, res) {
     return res.status(400).json({ message: 'Fulfillment must be delivery or pickup.' });
   }
   const match = {};
-  if (status) {
+  const rawStatuses = Array.isArray(status)
+    ? status.flatMap((s) => String(s || '').split(','))
+    : String(status || '').split(',');
+  const statusFilters = [...new Set(rawStatuses.map((s) => s.trim().toUpperCase()).filter(Boolean))];
+  if (statusFilters.length > 0) {
+    const statusRegexes = statusFilters.map((s) => new RegExp(`^${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'));
     if (fulfillmentFilter === 'pickup') {
       match.$or = [
-        { status: new RegExp(`^${status}$`, 'i') },
-        { 'items.deliveryStatus': new RegExp(`^${status}$`, 'i') }
+        { status: { $in: statusRegexes } },
+        { 'items.deliveryStatus': { $in: statusRegexes } }
       ];
     } else {
-      match.status = new RegExp(`^${status}$`, 'i');
+      match.status = { $in: statusRegexes };
     }
   }
   if (type) match.type = type;

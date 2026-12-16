@@ -1,6 +1,6 @@
 const API_PREFIX = '/api';
 let token = localStorage.getItem('sattwikToken') || '';
-let state = { overview: null, orders: [], products: [], customers: [], custom: null, ordersFulfillment: 'delivery', ordersRequestId: 0, deliveryStatusFilter: '', pickupStatusFilter: '', promotions: [] };
+let state = { overview: null, orders: [], products: [], customers: [], custom: null, ordersFulfillment: 'delivery', ordersRequestId: 0, deliveryStatusFilter: [], pickupStatusFilter: [], promotions: [] };
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -15,50 +15,136 @@ function escHtml(value) {
 }
 
 const DELIVERY_STATUS_FILTERS = [
-  { value: '', label: 'All Statuses' },
   { value: 'PENDING', label: 'Pending' },
   { value: 'ACCEPTED', label: 'Accepted' },
+  { value: 'PACKED', label: 'Packed' },
   { value: 'OUT_FOR_DELIVERY', label: 'Out for Delivery' },
   { value: 'DELIVERED', label: 'Delivered' },
-  { value: 'CANCELLED', label: 'Cancelled' },
-  { value: 'EXPIRED', label: 'Expired' }
+  { value: 'BREAK', label: 'Break' },
+  { value: 'EXPIRED', label: 'Expired' },
+  { value: 'CANCELLED', label: 'Cancelled' }
 ];
 
 const PICKUP_STATUS_FILTERS = [
-  { value: '', label: 'All Statuses' },
   { value: 'PENDING', label: 'Pending' },
   { value: 'ACCEPTED', label: 'Accepted' },
   { value: 'DELIVERED', label: 'Delivered' },
   { value: 'CANCELLED', label: 'Cancelled' }
 ];
 
+function normalizeSelectedStatuses(value, allowedOptions = null) {
+  const rawList = Array.isArray(value)
+    ? value
+    : (typeof value === 'string' ? value.split(',') : []);
+  const allowedSet = Array.isArray(allowedOptions)
+    ? new Set(allowedOptions.map((opt) => String(opt.value || '').toUpperCase()).filter(Boolean))
+    : null;
+  const seen = new Set();
+  const result = [];
+  for (const entry of rawList) {
+    const normalized = String(entry || '').trim().toUpperCase();
+    if (!normalized) continue;
+    if (allowedSet && !allowedSet.has(normalized)) continue;
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      result.push(normalized);
+    }
+  }
+  return result;
+}
+
+function getActiveOrderStatuses(fulfillment = state.ordersFulfillment || 'delivery') {
+  const isPickup = fulfillment === 'pickup';
+  const options = isPickup ? PICKUP_STATUS_FILTERS : DELIVERY_STATUS_FILTERS;
+  const raw = isPickup ? state.pickupStatusFilter : state.deliveryStatusFilter;
+  return normalizeSelectedStatuses(raw, options);
+}
+
+function formatStatusFilterSummary(selectedValues, filterOptions) {
+  const selected = normalizeSelectedStatuses(selectedValues, filterOptions);
+  if (selected.length === 0) {
+    return { text: 'All Statuses', title: 'All Statuses', hasSelection: false };
+  }
+  const labelMap = new Map(filterOptions.map((opt) => [opt.value, opt.label]));
+  const selectedLabels = selected.map((val) => labelMap.get(val) || val);
+  const fullTitle = selectedLabels.join(', ');
+  if (selected.length === filterOptions.length) {
+    return { text: `All Selected (${selected.length})`, title: fullTitle, hasSelection: true };
+  }
+  if (selected.length <= 2) {
+    return { text: fullTitle, title: fullTitle, hasSelection: true };
+  }
+  return {
+    text: `${selected.length} selected (${selectedLabels.slice(0, 2).join(', ')}…)`,
+    title: fullTitle,
+    hasSelection: true
+  };
+}
+
+function closeStatusFilterPopover(fulfillment) {
+  const menu = document.getElementById(`${fulfillment}StatusFilterMenu`);
+  const toggle = document.getElementById(`${fulfillment}StatusFilterToggle`);
+  if (menu) menu.hidden = true;
+  if (toggle) toggle.setAttribute?.('aria-expanded', 'false');
+}
+
+function closeAllStatusFilterPopovers() {
+  closeStatusFilterPopover('delivery');
+  closeStatusFilterPopover('pickup');
+}
+
+function renderMultiSelectStatusControl(fulfillment, filterOptions) {
+  const isPickup = fulfillment === 'pickup';
+  const rawValue = isPickup ? state.pickupStatusFilter : state.deliveryStatusFilter;
+  const selected = normalizeSelectedStatuses(rawValue, filterOptions);
+  if (isPickup) {
+    state.pickupStatusFilter = selected;
+  } else {
+    state.deliveryStatusFilter = selected;
+  }
+
+  const summaryEl = document.getElementById(`${fulfillment}StatusFilterSummary`);
+  const toggleBtn = document.getElementById(`${fulfillment}StatusFilterToggle`);
+  const optionsEl = document.getElementById(`${fulfillment}StatusFilterOptions`);
+  const summary = formatStatusFilterSummary(selected, filterOptions);
+
+  if (summaryEl) summaryEl.textContent = summary.text;
+  if (toggleBtn) {
+    toggleBtn.title = summary.title;
+    toggleBtn.classList?.toggle('has-selection', summary.hasSelection);
+  }
+  if (optionsEl) {
+    const selectedSet = new Set(selected);
+    optionsEl.innerHTML = filterOptions.map((opt) => {
+      const checked = selectedSet.has(opt.value);
+      const inputId = `${fulfillment}StatusOpt_${opt.value}`;
+      return `
+        <label class="status-multiselect-option ${checked ? 'is-checked' : ''}" for="${inputId}">
+          <input
+            type="checkbox"
+            id="${inputId}"
+            class="status-filter-checkbox"
+            data-fulfillment="${fulfillment}"
+            value="${escHtml(opt.value)}"
+            ${checked ? 'checked' : ''}
+          />
+          <span>${escHtml(opt.label)}</span>
+        </label>
+      `;
+    }).join('');
+  }
+}
+
 function renderOrdersStatusDropdown() {
   const isPickup = state.ordersFulfillment === 'pickup';
   const deliveryLabel = document.getElementById('deliveryStatusFilterLabel');
   const pickupLabel = document.getElementById('pickupStatusFilterLabel');
-  const deliverySelect = document.getElementById('deliveryStatusFilter');
-  const pickupSelect = document.getElementById('pickupStatusFilter');
 
   if (deliveryLabel) deliveryLabel.hidden = isPickup;
   if (pickupLabel) pickupLabel.hidden = !isPickup;
 
-  if (deliverySelect) {
-    if (deliverySelect.options.length === 0) {
-      deliverySelect.innerHTML = DELIVERY_STATUS_FILTERS.map(
-        (opt) => `<option value="${opt.value}">${opt.label}</option>`
-      ).join('');
-    }
-    deliverySelect.value = state.deliveryStatusFilter || '';
-  }
-
-  if (pickupSelect) {
-    if (pickupSelect.options.length === 0) {
-      pickupSelect.innerHTML = PICKUP_STATUS_FILTERS.map(
-        (opt) => `<option value="${opt.value}">${opt.label}</option>`
-      ).join('');
-    }
-    pickupSelect.value = state.pickupStatusFilter || '';
-  }
+  renderMultiSelectStatusControl('delivery', DELIVERY_STATUS_FILTERS);
+  renderMultiSelectStatusControl('pickup', PICKUP_STATUS_FILTERS);
 }
 const renderOrdersStatusFilters = renderOrdersStatusDropdown;
 // ==========================================
@@ -491,21 +577,65 @@ if (window.location.pathname.endsWith('/dashboard.html')) {
   document.getElementById('toDate')?.addEventListener('change', loadDashboardData);
   document.getElementById('ordersCreatedDate')?.addEventListener('change', renderOrdersTable);
   document.getElementById('ordersSearch')?.addEventListener('input', scheduleOrdersSearch);
-  document.getElementById('deliveryStatusFilter')?.addEventListener('change', async (event) => {
-    state.deliveryStatusFilter = event.target.value || '';
-    await renderOrdersTable();
+
+  ['delivery', 'pickup'].forEach((fulfillmentKey) => {
+    const filterOptions = fulfillmentKey === 'pickup' ? PICKUP_STATUS_FILTERS : DELIVERY_STATUS_FILTERS;
+    const toggleBtn = document.getElementById(`${fulfillmentKey}StatusFilterToggle`);
+    const menuEl = document.getElementById(`${fulfillmentKey}StatusFilterMenu`);
+    const optionsEl = document.getElementById(`${fulfillmentKey}StatusFilterOptions`);
+
+    toggleBtn?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (!menuEl) return;
+      const willOpen = Boolean(menuEl.hidden);
+      closeAllStatusFilterPopovers();
+      menuEl.hidden = !willOpen;
+      toggleBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    });
+
+    optionsEl?.addEventListener('change', async (event) => {
+      if (!event.target.matches('.status-filter-checkbox')) return;
+      const checkedValues = [...optionsEl.querySelectorAll('.status-filter-checkbox:checked')]
+        .map((cb) => cb.value);
+      const normalized = normalizeSelectedStatuses(checkedValues, filterOptions);
+      if (fulfillmentKey === 'pickup') {
+        state.pickupStatusFilter = normalized;
+      } else {
+        state.deliveryStatusFilter = normalized;
+      }
+      renderOrdersStatusDropdown();
+      await renderOrdersTable();
+    });
+
+    menuEl?.addEventListener('click', async (event) => {
+      const actionBtn = event.target.closest('.status-multiselect-action-btn');
+      if (!actionBtn) return;
+      const action = actionBtn.dataset.statusAction;
+      const nextValues = action === 'select-all' ? filterOptions.map((opt) => opt.value) : [];
+      if (fulfillmentKey === 'pickup') {
+        state.pickupStatusFilter = nextValues;
+      } else {
+        state.deliveryStatusFilter = nextValues;
+      }
+      renderOrdersStatusDropdown();
+      await renderOrdersTable();
+    });
   });
-  document.getElementById('pickupStatusFilter')?.addEventListener('change', async (event) => {
-    state.pickupStatusFilter = event.target.value || '';
-    await renderOrdersTable();
+
+  document.addEventListener('click', (event) => {
+    if (!event.target.closest?.('.status-multiselect')) {
+      closeAllStatusFilterPopovers();
+    }
   });
+
   document.getElementById('ordersFilterReset')?.addEventListener('click', () => {
     const date = document.getElementById('ordersCreatedDate');
     const search = document.getElementById('ordersSearch');
     if (date) date.value = '';
     if (search) search.value = '';
-    state.deliveryStatusFilter = '';
-    state.pickupStatusFilter = '';
+    state.deliveryStatusFilter = [];
+    state.pickupStatusFilter = [];
+    closeAllStatusFilterPopovers();
     renderOrdersStatusDropdown();
     renderOrdersTable();
   });
@@ -534,6 +664,7 @@ if (window.location.pathname.endsWith('/dashboard.html')) {
     const pickupBtn = document.getElementById('addPickupOrderBtn');
     if (deliveryBtn) deliveryBtn.hidden = state.ordersFulfillment !== 'delivery';
     if (pickupBtn) pickupBtn.hidden = state.ordersFulfillment !== 'pickup';
+    closeAllStatusFilterPopovers();
     renderOrdersStatusDropdown();
     await renderOrdersTable();
   }));
@@ -1933,11 +2064,12 @@ function renderDeliveryMemberSelectOptions(assignedMemberId, deliveryMembers) {
 
 async function renderOrdersTable() {
   const params = parseFilters();
-  params.set('fulfillment', state.ordersFulfillment || 'delivery');
-  const isPickup = state.ordersFulfillment === 'pickup';
-  const activeStatus = isPickup ? (state.pickupStatusFilter || '') : (state.deliveryStatusFilter || '');
-  if (activeStatus) {
-    params.set('status', activeStatus);
+  const fulfillment = state.ordersFulfillment || 'delivery';
+  params.set('fulfillment', fulfillment);
+  const isPickup = fulfillment === 'pickup';
+  const activeStatuses = getActiveOrderStatuses(fulfillment);
+  if (activeStatuses.length > 0) {
+    params.set('status', activeStatuses.join(','));
   } else {
     params.delete('status');
   }
@@ -1946,7 +2078,7 @@ async function renderOrdersTable() {
   const searchValue = document.getElementById('ordersSearch')?.value.trim() || '';
   if (dateValue) params.set('orderDate', dateValue);
   if (searchValue) params.set('search', searchValue);
-  const filterActive = Boolean(dateValue || searchValue || activeStatus);
+  const filterActive = Boolean(dateValue || searchValue || activeStatuses.length > 0);
   params.set('page', '1');
   params.set('limit', '100');
   const firstPage = await api(`/orders?${params.toString()}`);
@@ -1962,10 +2094,10 @@ async function renderOrdersTable() {
     pages.forEach((result) => orders.push(...(result.orders || [])));
   }
   if (requestId !== state.ordersRequestId) return;
-  if (isPickup && activeStatus) {
-    orders = orders.filter((o) => pickupStatusForOrder(o, o.items || []) === activeStatus.toUpperCase());
-  } else if (!isPickup && activeStatus) {
-    orders = orders.filter((o) => String(o.status || 'PENDING').toUpperCase() === activeStatus.toUpperCase());
+  if (isPickup && activeStatuses.length > 0) {
+    orders = orders.filter((o) => activeStatuses.includes(pickupStatusForOrder(o, o.items || [])));
+  } else if (!isPickup && activeStatuses.length > 0) {
+    orders = orders.filter((o) => activeStatuses.includes(String(o.status || 'PENDING').toUpperCase()));
   }
   let deliveryMembers = [];
   if (state.ordersFulfillment === 'delivery') try {
@@ -5404,6 +5536,7 @@ document.addEventListener('keydown', (e) => {
     closeManualOrderModal();
     closeEditCustomerModal();
     closeOrderCommentsModal();
+    closeAllStatusFilterPopovers();
   }
 });
 
@@ -6385,6 +6518,10 @@ if (typeof module !== 'undefined' && module.exports) {
     renderOrdersTable,
     renderOrdersStatusFilters,
     renderOrdersStatusDropdown,
+    normalizeSelectedStatuses,
+    formatStatusFilterSummary,
+    getActiveOrderStatuses,
+    closeAllStatusFilterPopovers,
     loadPromotions,
     renderPromotionsTable,
     openPromotionEditModal,

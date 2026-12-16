@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const mongoose = require('mongoose');
 
-const rootDir = process.cwd();
+const rootDir = path.resolve(__dirname, '..');
 
 // Set up browser-like mocks so admin.js can be imported in Node environment
 global.localStorage = {
@@ -32,6 +32,9 @@ const {
   PICKUP_STATUS_FILTERS,
   renderOrdersStatusFilters,
   renderOrdersStatusDropdown,
+  normalizeSelectedStatuses,
+  formatStatusFilterSummary,
+  getActiveOrderStatuses,
   renderOrdersTable
 } = require(path.resolve(rootDir, 'admin/admin.js'));
 
@@ -63,7 +66,7 @@ function mockReqRes({ query = {} } = {}) {
   return { req, res };
 }
 
-test('Admin Orders Dropdown Status Filters Suite', async (t) => {
+test('Admin Orders Multi-Select Checkbox Status Filters Suite', async (t) => {
   const nonce = Date.now();
   let testCustomer = null;
   const createdOrderIds = [];
@@ -74,63 +77,81 @@ test('Admin Orders Dropdown Status Filters Suite', async (t) => {
     }
 
     testCustomer = await Customer.create({
-      firstName: 'StatusDropdown',
+      firstName: 'StatusMulti',
       lastName: 'AdminTester',
       phone: '6045550399',
-      email: `statusdropdown_${nonce}@example.com`,
+      email: `statusmulti_${nonce}@example.com`,
       passwordHash: 'dummy',
       area: 'Surrey'
     });
 
-    // Create delivery orders with different statuses
-    const deliveryPending = await Order.create({
-      orderId: `DEL-P-${nonce}`,
-      customer: testCustomer._id,
-      customerSnapshot: { firstName: testCustomer.firstName, lastName: testCustomer.lastName, phone: testCustomer.phone, email: testCustomer.email },
-      fulfillment: 'delivery',
-      type: 'tiffin',
-      status: 'PENDING',
-      totalAmount: 240,
-      items: [{ productName: 'Full Meal (Single)', category: 'Tiffin Plans', fulfillment: 'delivery', priceAtPurchase: 240, quantity: 1, subtotal: 240 }]
-    });
-    createdOrderIds.push(deliveryPending._id);
+    const deliveryOrdersSpec = [
+      { code: 'P', status: 'PENDING', name: 'Full Meal (Single)', amount: 240 },
+      { code: 'A', status: 'ACCEPTED', name: 'Full Meal (Couple)', amount: 300 },
+      { code: 'PK', status: 'PACKED', name: 'Curry-Only (Single)', amount: 120 },
+      { code: 'OFD', status: 'OUT_FOR_DELIVERY', name: 'Curry-Only (Couple)', amount: 160 },
+      { code: 'D', status: 'DELIVERED', name: 'Full Meal (Family)', amount: 340 }
+    ];
 
-    const deliveryDelivered = await Order.create({
-      orderId: `DEL-D-${nonce}`,
-      customer: testCustomer._id,
-      customerSnapshot: { firstName: testCustomer.firstName, lastName: testCustomer.lastName, phone: testCustomer.phone, email: testCustomer.email },
-      fulfillment: 'delivery',
-      type: 'tiffin',
-      status: 'DELIVERED',
-      totalAmount: 300,
-      items: [{ productName: 'Full Meal (Couple)', category: 'Tiffin Plans', fulfillment: 'delivery', priceAtPurchase: 300, quantity: 1, subtotal: 300 }]
-    });
-    createdOrderIds.push(deliveryDelivered._id);
+    for (const spec of deliveryOrdersSpec) {
+      const order = await Order.create({
+        orderId: `DEL-${spec.code}-${nonce}`,
+        customer: testCustomer._id,
+        customerSnapshot: {
+          firstName: testCustomer.firstName,
+          lastName: testCustomer.lastName,
+          phone: testCustomer.phone,
+          email: testCustomer.email
+        },
+        fulfillment: 'delivery',
+        type: 'tiffin',
+        status: spec.status,
+        totalAmount: spec.amount,
+        items: [{
+          productName: spec.name,
+          category: 'Tiffin Plans',
+          fulfillment: 'delivery',
+          deliveryStatus: spec.status,
+          priceAtPurchase: spec.amount,
+          quantity: 1,
+          subtotal: spec.amount
+        }]
+      });
+      createdOrderIds.push(order._id);
+    }
 
-    // Create pickup orders with different statuses
-    const pickupPending = await Order.create({
-      orderId: `PCK-P-${nonce}`,
-      customer: testCustomer._id,
-      customerSnapshot: { firstName: testCustomer.firstName, lastName: testCustomer.lastName, phone: testCustomer.phone, email: testCustomer.email },
-      fulfillment: 'pickup',
-      type: 'product',
-      status: 'PENDING',
-      totalAmount: 25,
-      items: [{ productName: 'Moringa Leaf Powder', category: 'General', fulfillment: 'pickup', deliveryStatus: 'PENDING', priceAtPurchase: 25, quantity: 1, subtotal: 25 }]
-    });
-    createdOrderIds.push(pickupPending._id);
+    const pickupOrdersSpec = [
+      { code: 'P', status: 'PENDING', name: 'Moringa Leaf Powder', amount: 25 },
+      { code: 'A', status: 'ACCEPTED', name: 'Mango Pickle', amount: 15 },
+      { code: 'D', status: 'DELIVERED', name: 'Organic Ghee', amount: 50 }
+    ];
 
-    const pickupDelivered = await Order.create({
-      orderId: `PCK-D-${nonce}`,
-      customer: testCustomer._id,
-      customerSnapshot: { firstName: testCustomer.firstName, lastName: testCustomer.lastName, phone: testCustomer.phone, email: testCustomer.email },
-      fulfillment: 'pickup',
-      type: 'product',
-      status: 'DELIVERED',
-      totalAmount: 50,
-      items: [{ productName: 'Organic Ghee', category: 'General', fulfillment: 'pickup', deliveryStatus: 'DELIVERED', priceAtPurchase: 50, quantity: 1, subtotal: 50 }]
-    });
-    createdOrderIds.push(pickupDelivered._id);
+    for (const spec of pickupOrdersSpec) {
+      const order = await Order.create({
+        orderId: `PCK-${spec.code}-${nonce}`,
+        customer: testCustomer._id,
+        customerSnapshot: {
+          firstName: testCustomer.firstName,
+          lastName: testCustomer.lastName,
+          phone: testCustomer.phone,
+          email: testCustomer.email
+        },
+        fulfillment: 'pickup',
+        type: 'product',
+        status: spec.status,
+        totalAmount: spec.amount,
+        items: [{
+          productName: spec.name,
+          category: 'General',
+          fulfillment: 'pickup',
+          deliveryStatus: spec.status,
+          priceAtPurchase: spec.amount,
+          quantity: 1,
+          subtotal: spec.amount
+        }]
+      });
+      createdOrderIds.push(order._id);
+    }
   });
 
   t.after(async () => {
@@ -146,177 +167,204 @@ test('Admin Orders Dropdown Status Filters Suite', async (t) => {
     }
   });
 
-  await t.test('1. Static HTML & CSS definitions for dropdown status filters', () => {
+  await t.test('1. Static HTML & CSS definitions for multi-select checkbox status filters', () => {
     const html = fs.readFileSync(path.resolve(rootDir, 'admin/dashboard.html'), 'utf8');
     const css = fs.readFileSync(path.resolve(rootDir, 'admin/admin.css'), 'utf8');
 
-    // Confirm dropdown elements exist
-    assert.ok(html.includes('id="deliveryStatusFilter"'), 'dashboard.html must contain #deliveryStatusFilter select');
-    assert.ok(html.includes('id="pickupStatusFilter"'), 'dashboard.html must contain #pickupStatusFilter select');
+    // Confirm multi-select containers, toggles, popovers, Select All & Clear All buttons
     assert.ok(html.includes('id="deliveryStatusFilterLabel"'), 'dashboard.html must contain #deliveryStatusFilterLabel');
     assert.ok(html.includes('id="pickupStatusFilterLabel"'), 'dashboard.html must contain #pickupStatusFilterLabel');
-    assert.ok(html.includes('<option value="">All Statuses</option>'), 'Dropdowns must include All Statuses initial option');
-
-    // Confirm button filters have been completely removed
-    assert.ok(!html.includes('id="ordersStatusFilters"'), 'dashboard.html must NOT contain #ordersStatusFilters container');
-    assert.ok(!html.includes('class="orders-status-filters"'), 'dashboard.html must NOT contain .orders-status-filters');
-    assert.ok(!html.includes('class="status-filter-btn'), 'dashboard.html must NOT contain .status-filter-btn');
+    assert.ok(html.includes('id="deliveryStatusFilterToggle"'), 'dashboard.html must contain #deliveryStatusFilterToggle');
+    assert.ok(html.includes('id="pickupStatusFilterToggle"'), 'dashboard.html must contain #pickupStatusFilterToggle');
+    assert.ok(html.includes('id="deliveryStatusFilterMenu"'), 'dashboard.html must contain #deliveryStatusFilterMenu');
+    assert.ok(html.includes('id="pickupStatusFilterMenu"'), 'dashboard.html must contain #pickupStatusFilterMenu');
+    assert.ok(html.includes('id="deliveryStatusFilterOptions"'), 'dashboard.html must contain #deliveryStatusFilterOptions');
+    assert.ok(html.includes('id="pickupStatusFilterOptions"'), 'dashboard.html must contain #pickupStatusFilterOptions');
+    assert.ok(html.includes('data-status-action="select-all"'), 'dashboard.html must contain Select All action');
+    assert.ok(html.includes('data-status-action="clear-all"'), 'dashboard.html must contain Clear All action');
+    assert.ok(html.includes('All Statuses'), 'Summary defaults to All Statuses');
 
     // Confirm CSS definitions
-    assert.ok(css.includes('.orders-filter-bar select'), 'admin.css must style .orders-filter-bar select');
-    assert.ok(css.includes('.orders-status-field'), 'admin.css must style .orders-status-field');
-    assert.ok(!css.includes('.orders-status-filters'), 'admin.css must NOT contain .orders-status-filters');
-    assert.ok(!css.includes('.status-filter-btn'), 'admin.css must NOT contain .status-filter-btn');
+    assert.ok(css.includes('.status-multiselect-toggle'), 'admin.css must style .status-multiselect-toggle');
+    assert.ok(css.includes('.status-multiselect-popover'), 'admin.css must style .status-multiselect-popover');
+    assert.ok(css.includes('.status-multiselect-option'), 'admin.css must style .status-multiselect-option');
+    assert.ok(css.includes('.status-multiselect-action-btn'), 'admin.css must style .status-multiselect-action-btn');
   });
 
-  await t.test('2. Supported status values match application definitions with All Statuses label', () => {
-    // Delivery status filters
-    const deliveryValues = DELIVERY_STATUS_FILTERS.map(f => f.value);
+  await t.test('2. Supported status values match application definitions without introducing new status codes', () => {
+    const deliveryValues = DELIVERY_STATUS_FILTERS.map((f) => f.value);
     assert.deepEqual(
       deliveryValues,
-      ['', 'PENDING', 'ACCEPTED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED', 'EXPIRED'],
-      'Delivery status filters must match all application delivery statuses'
+      ['PENDING', 'ACCEPTED', 'PACKED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'BREAK', 'EXPIRED', 'CANCELLED'],
+      'Delivery status checkboxes must include all application delivery statuses'
     );
-    assert.equal(DELIVERY_STATUS_FILTERS[0].label, 'All Statuses', 'Delivery initial option must be All Statuses');
 
-    // Pickup status filters
-    const pickupValues = PICKUP_STATUS_FILTERS.map(f => f.value);
+    const pickupValues = PICKUP_STATUS_FILTERS.map((f) => f.value);
     assert.deepEqual(
       pickupValues,
-      ['', 'PENDING', 'ACCEPTED', 'DELIVERED', 'CANCELLED'],
-      'Pickup status filters must only include supported pickup statuses'
+      ['PENDING', 'ACCEPTED', 'DELIVERED', 'CANCELLED'],
+      'Pickup status checkboxes must only include supported pickup statuses'
     );
-    assert.equal(PICKUP_STATUS_FILTERS[0].label, 'All Statuses', 'Pickup initial option must be All Statuses');
     assert.ok(!pickupValues.includes('OUT_FOR_DELIVERY'), 'Pickup must not include OUT_FOR_DELIVERY');
     assert.ok(!pickupValues.includes('EXPIRED'), 'Pickup must not include EXPIRED');
   });
 
-  await t.test('3. Delivery and Pickup status filters maintain independent state', () => {
-    state.ordersFulfillment = 'delivery';
-    state.deliveryStatusFilter = 'DELIVERED';
-    state.pickupStatusFilter = 'PENDING';
+  await t.test('3. Normalization and summary text formatting reflect selected statuses and counts', () => {
+    assert.deepEqual(normalizeSelectedStatuses([], DELIVERY_STATUS_FILTERS), []);
+    assert.deepEqual(normalizeSelectedStatuses('ACCEPTED,PACKED', DELIVERY_STATUS_FILTERS), ['ACCEPTED', 'PACKED']);
+    assert.deepEqual(normalizeSelectedStatuses(['accepted', 'PACKED', 'accepted'], DELIVERY_STATUS_FILTERS), ['ACCEPTED', 'PACKED']);
 
-    assert.equal(state.deliveryStatusFilter, 'DELIVERED', 'Delivery status is DELIVERED');
-    assert.equal(state.pickupStatusFilter, 'PENDING', 'Pickup status is PENDING');
-
-    // Switch to pickup
-    state.ordersFulfillment = 'pickup';
-    assert.equal(state.pickupStatusFilter, 'PENDING', 'Pickup status preserved when switching tabs');
-
-    // Change pickup filter
-    state.pickupStatusFilter = 'ACCEPTED';
-    assert.equal(state.pickupStatusFilter, 'ACCEPTED');
-    assert.equal(state.deliveryStatusFilter, 'DELIVERED', 'Delivery status untouched by pickup change');
-
-    // Switch back to delivery
-    state.ordersFulfillment = 'delivery';
-    assert.equal(state.deliveryStatusFilter, 'DELIVERED', 'Delivery status preserved when switching back');
-
-    // Clean up
-    state.deliveryStatusFilter = '';
-    state.pickupStatusFilter = '';
+    assert.equal(formatStatusFilterSummary([], DELIVERY_STATUS_FILTERS).text, 'All Statuses');
+    assert.equal(formatStatusFilterSummary(['ACCEPTED'], DELIVERY_STATUS_FILTERS).text, 'Accepted');
+    assert.equal(formatStatusFilterSummary(['ACCEPTED', 'PACKED'], DELIVERY_STATUS_FILTERS).text, 'Accepted, Packed');
+    assert.equal(
+      formatStatusFilterSummary(['ACCEPTED', 'PACKED', 'DELIVERED'], DELIVERY_STATUS_FILTERS).text,
+      '3 selected (Accepted, Packed…)'
+    );
+    assert.equal(
+      formatStatusFilterSummary(DELIVERY_STATUS_FILTERS.map((f) => f.value), DELIVERY_STATUS_FILTERS).text,
+      `All Selected (${DELIVERY_STATUS_FILTERS.length})`
+    );
   });
 
-  await t.test('4. renderOrdersStatusDropdown synchronizes DOM elements and visibility', () => {
+  await t.test('4. Delivery and Pickup multi-select filters maintain independent state', () => {
+    state.ordersFulfillment = 'delivery';
+    state.deliveryStatusFilter = ['ACCEPTED', 'PACKED'];
+    state.pickupStatusFilter = ['PENDING', 'DELIVERED'];
+
+    assert.deepEqual(getActiveOrderStatuses('delivery'), ['ACCEPTED', 'PACKED']);
+    assert.deepEqual(getActiveOrderStatuses('pickup'), ['PENDING', 'DELIVERED']);
+
+    // Switch to pickup and update pickup filter
+    state.ordersFulfillment = 'pickup';
+    state.pickupStatusFilter = ['ACCEPTED'];
+    assert.deepEqual(getActiveOrderStatuses('pickup'), ['ACCEPTED']);
+    assert.deepEqual(getActiveOrderStatuses('delivery'), ['ACCEPTED', 'PACKED'], 'Delivery statuses untouched');
+
+    // Clean up
+    state.deliveryStatusFilter = [];
+    state.pickupStatusFilter = [];
+    state.ordersFulfillment = 'delivery';
+  });
+
+  await t.test('5. renderOrdersStatusDropdown renders checkboxes, summaries, and tab visibility', () => {
+    const makeClassList = () => {
+      const classes = new Set();
+      return {
+        toggle: (name, force) => (force ? classes.add(name) : classes.delete(name)),
+        contains: (name) => classes.has(name)
+      };
+    };
+
     const mockElements = {
       deliveryStatusFilterLabel: { hidden: false },
       pickupStatusFilterLabel: { hidden: true },
-      deliveryStatusFilter: { options: [], innerHTML: '', value: '' },
-      pickupStatusFilter: { options: [], innerHTML: '', value: '' }
+      deliveryStatusFilterSummary: { textContent: '' },
+      pickupStatusFilterSummary: { textContent: '' },
+      deliveryStatusFilterToggle: { title: '', classList: makeClassList() },
+      pickupStatusFilterToggle: { title: '', classList: makeClassList() },
+      deliveryStatusFilterOptions: { innerHTML: '' },
+      pickupStatusFilterOptions: { innerHTML: '' }
     };
 
     const origGetElementById = global.document.getElementById;
     global.document.getElementById = (id) => mockElements[id] || null;
 
     try {
-      // 1. Delivery tab active
       state.ordersFulfillment = 'delivery';
-      state.deliveryStatusFilter = 'ACCEPTED';
-      state.pickupStatusFilter = 'PENDING';
+      state.deliveryStatusFilter = ['ACCEPTED', 'PACKED'];
+      state.pickupStatusFilter = ['DELIVERED'];
 
       renderOrdersStatusDropdown();
 
-      assert.equal(mockElements.deliveryStatusFilterLabel.hidden, false, 'Delivery label visible on delivery tab');
-      assert.equal(mockElements.pickupStatusFilterLabel.hidden, true, 'Pickup label hidden on delivery tab');
-      assert.equal(mockElements.deliveryStatusFilter.value, 'ACCEPTED', 'Delivery select value synchronized');
-      assert.ok(mockElements.deliveryStatusFilter.innerHTML.includes('All Statuses'), 'Delivery options populated');
+      assert.equal(mockElements.deliveryStatusFilterLabel.hidden, false);
+      assert.equal(mockElements.pickupStatusFilterLabel.hidden, true);
+      assert.equal(mockElements.deliveryStatusFilterSummary.textContent, 'Accepted, Packed');
+      assert.equal(mockElements.deliveryStatusFilterToggle.classList.contains('has-selection'), true);
+      assert.ok(mockElements.deliveryStatusFilterOptions.innerHTML.includes('type="checkbox"'));
+      assert.ok(mockElements.deliveryStatusFilterOptions.innerHTML.includes('value="PACKED"'));
 
-      // 2. Pickup tab active
+      // Switch to pickup tab
       state.ordersFulfillment = 'pickup';
       renderOrdersStatusDropdown();
+      assert.equal(mockElements.deliveryStatusFilterLabel.hidden, true);
+      assert.equal(mockElements.pickupStatusFilterLabel.hidden, false);
+      assert.equal(mockElements.pickupStatusFilterSummary.textContent, 'Delivered');
 
-      assert.equal(mockElements.deliveryStatusFilterLabel.hidden, true, 'Delivery label hidden on pickup tab');
-      assert.equal(mockElements.pickupStatusFilterLabel.hidden, false, 'Pickup label visible on pickup tab');
-      assert.equal(mockElements.pickupStatusFilter.value, 'PENDING', 'Pickup select value synchronized');
-      assert.ok(mockElements.pickupStatusFilter.innerHTML.includes('All Statuses'), 'Pickup options populated');
-
-      // 3. Reset filters
-      state.deliveryStatusFilter = '';
-      state.pickupStatusFilter = '';
+      // Clear All (empty selection)
+      state.deliveryStatusFilter = [];
+      state.pickupStatusFilter = [];
       renderOrdersStatusDropdown();
-      assert.equal(mockElements.pickupStatusFilter.value, '', 'Pickup select reset to empty (All Statuses)');
-      assert.equal(mockElements.deliveryStatusFilter.value, '', 'Delivery select reset to empty (All Statuses)');
+      assert.equal(mockElements.deliveryStatusFilterSummary.textContent, 'All Statuses');
+      assert.equal(mockElements.pickupStatusFilterSummary.textContent, 'All Statuses');
+      assert.equal(mockElements.pickupStatusFilterToggle.classList.contains('has-selection'), false);
     } finally {
       global.document.getElementById = origGetElementById;
-      state.deliveryStatusFilter = '';
-      state.pickupStatusFilter = '';
+      state.deliveryStatusFilter = [];
+      state.pickupStatusFilter = [];
       state.ordersFulfillment = 'delivery';
     }
   });
 
-  await t.test('5. Backend listOrders correctly filters Delivery orders by status', async () => {
-    // 1. All delivery orders
+  await t.test('6. Backend listOrders supports single, multi-status OR filtering, Select All, and empty status', async () => {
+    const filterCreated = (orders) => orders.filter((o) => createdOrderIds.some((id) => String(id) === String(o._id)));
+
+    // No status selected -> all 5 delivery orders
     const { req: reqAll, res: resAll } = mockReqRes({ query: { fulfillment: 'delivery', search: `DEL-` } });
     await listOrders(reqAll, resAll);
     assert.equal(resAll.statusCode, 200);
-    const delAll = resAll._json.orders.filter(o => createdOrderIds.some(id => String(id) === String(o._id)));
-    assert.equal(delAll.length, 2, 'All delivery orders returned');
+    assert.equal(filterCreated(resAll._json.orders).length, 5, 'All delivery orders returned when no status selected');
 
-    // 2. Filter by PENDING
-    const { req: reqPending, res: resPending } = mockReqRes({ query: { fulfillment: 'delivery', status: 'PENDING', search: `DEL-` } });
-    await listOrders(reqPending, resPending);
-    const delPending = resPending._json.orders.filter(o => createdOrderIds.some(id => String(id) === String(o._id)));
-    assert.equal(delPending.length, 1, 'Only 1 PENDING delivery order');
-    assert.equal(delPending[0].status, 'PENDING');
+    // Single status: ACCEPTED
+    const { req: reqSingle, res: resSingle } = mockReqRes({ query: { fulfillment: 'delivery', status: 'ACCEPTED', search: `DEL-` } });
+    await listOrders(reqSingle, resSingle);
+    const singleMatched = filterCreated(resSingle._json.orders);
+    assert.equal(singleMatched.length, 1);
+    assert.equal(singleMatched[0].status, 'ACCEPTED');
 
-    // 3. Filter by DELIVERED
-    const { req: reqDelivered, res: resDelivered } = mockReqRes({ query: { fulfillment: 'delivery', status: 'DELIVERED', search: `DEL-` } });
-    await listOrders(reqDelivered, resDelivered);
-    const delDelivered = resDelivered._json.orders.filter(o => createdOrderIds.some(id => String(id) === String(o._id)));
-    assert.equal(delDelivered.length, 1, 'Only 1 DELIVERED delivery order');
-    assert.equal(delDelivered[0].status, 'DELIVERED');
+    // Multiple: ACCEPTED + PACKED
+    const { req: reqAP, res: resAP } = mockReqRes({ query: { fulfillment: 'delivery', status: 'ACCEPTED,PACKED', search: `DEL-` } });
+    await listOrders(reqAP, resAP);
+    const apMatched = filterCreated(resAP._json.orders);
+    assert.equal(apMatched.length, 2);
+    assert.deepEqual(apMatched.map((o) => o.status).sort(), ['ACCEPTED', 'PACKED']);
+
+    // Multiple: PACKED + OUT_FOR_DELIVERY
+    const { req: reqPO, res: resPO } = mockReqRes({ query: { fulfillment: 'delivery', status: 'PACKED,OUT_FOR_DELIVERY', search: `DEL-` } });
+    await listOrders(reqPO, resPO);
+    const poMatched = filterCreated(resPO._json.orders);
+    assert.equal(poMatched.length, 2);
+    assert.deepEqual(poMatched.map((o) => o.status).sort(), ['OUT_FOR_DELIVERY', 'PACKED']);
+
+    // Multiple: ACCEPTED + PACKED + DELIVERED
+    const { req: reqAPD, res: resAPD } = mockReqRes({ query: { fulfillment: 'delivery', status: 'ACCEPTED,PACKED,DELIVERED', search: `DEL-` } });
+    await listOrders(reqAPD, resAPD);
+    const apdMatched = filterCreated(resAPD._json.orders);
+    assert.equal(apdMatched.length, 3);
+    assert.deepEqual(apdMatched.map((o) => o.status).sort(), ['ACCEPTED', 'DELIVERED', 'PACKED']);
+
+    // Select All (all delivery statuses)
+    const allDeliveryStatuses = DELIVERY_STATUS_FILTERS.map((f) => f.value).join(',');
+    const { req: reqSelAll, res: resSelAll } = mockReqRes({ query: { fulfillment: 'delivery', status: allDeliveryStatuses, search: `DEL-` } });
+    await listOrders(reqSelAll, resSelAll);
+    assert.equal(filterCreated(resSelAll._json.orders).length, 5, 'Select All matches every delivery order');
   });
 
-  await t.test('6. Backend listOrders correctly filters Pickup orders by status', async () => {
-    // 1. All pickup orders
-    const { req: reqAll, res: resAll } = mockReqRes({ query: { fulfillment: 'pickup', search: `PCK-` } });
-    await listOrders(reqAll, resAll);
-    assert.equal(resAll.statusCode, 200);
-    const pckAll = resAll._json.orders.filter(o => createdOrderIds.some(id => String(id) === String(o._id)));
-    assert.equal(pckAll.length, 2, 'All pickup orders returned');
+  await t.test('7. Backend listOrders supports multi-status OR filtering on Pickup orders and combined search', async () => {
+    const filterCreated = (orders) => orders.filter((o) => createdOrderIds.some((id) => String(id) === String(o._id)));
 
-    // 2. Filter by PENDING
-    const { req: reqPending, res: resPending } = mockReqRes({ query: { fulfillment: 'pickup', status: 'PENDING', search: `PCK-` } });
-    await listOrders(reqPending, resPending);
-    const pckPending = resPending._json.orders.filter(o => createdOrderIds.some(id => String(id) === String(o._id)));
-    assert.equal(pckPending.length, 1, 'Only 1 PENDING pickup order');
-    assert.equal(pckPending[0].orderId, `PCK-P-${nonce}`);
+    // Pickup: PENDING + DELIVERED
+    const { req: reqPD, res: resPD } = mockReqRes({ query: { fulfillment: 'pickup', status: 'PENDING,DELIVERED', search: `PCK-` } });
+    await listOrders(reqPD, resPD);
+    const pdMatched = filterCreated(resPD._json.orders);
+    assert.equal(pdMatched.length, 2);
+    assert.deepEqual(pdMatched.map((o) => o.orderId).sort(), [`PCK-D-${nonce}`, `PCK-P-${nonce}`]);
 
-    // 3. Filter by DELIVERED
-    const { req: reqDelivered, res: resDelivered } = mockReqRes({ query: { fulfillment: 'pickup', status: 'DELIVERED', search: `PCK-` } });
-    await listOrders(reqDelivered, resDelivered);
-    const pckDelivered = resDelivered._json.orders.filter(o => createdOrderIds.some(id => String(id) === String(o._id)));
-    assert.equal(pckDelivered.length, 1, 'Only 1 DELIVERED pickup order');
-    assert.equal(pckDelivered[0].orderId, `PCK-D-${nonce}`);
-  });
-
-  await t.test('7. Search works alongside status filtering', async () => {
-    // Search with both status=DELIVERED and search term
-    const { req, res } = mockReqRes({ query: { fulfillment: 'delivery', status: 'DELIVERED', search: 'Couple' } });
-    await listOrders(req, res);
-    assert.equal(res.statusCode, 200);
-    const matched = res._json.orders.filter(o => createdOrderIds.some(id => String(id) === String(o._id)));
-    assert.equal(matched.length, 1);
-    assert.equal(matched[0].orderId, `DEL-D-${nonce}`);
+    // Multi-status + Search intersection (ACCEPTED,DELIVERED + "Family" -> only Full Meal (Family) DELIVERED)
+    const { req: reqSearch, res: resSearch } = mockReqRes({ query: { fulfillment: 'delivery', status: 'ACCEPTED,DELIVERED', search: 'Family' } });
+    await listOrders(reqSearch, resSearch);
+    const searchMatched = filterCreated(resSearch._json.orders);
+    assert.equal(searchMatched.length, 1);
+    assert.equal(searchMatched[0].orderId, `DEL-D-${nonce}`);
   });
 });

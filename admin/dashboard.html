@@ -125,29 +125,50 @@
           <button class="orders-tab" type="button" role="tab" aria-selected="false" data-fulfillment-tab="pickup">Pickup</button>
         </div>
         <div class="orders-filter-bar" role="search" aria-label="Filter orders">
-          <label id="deliveryStatusFilterLabel" class="orders-status-field">
-            <span>Status</span>
-            <select id="deliveryStatusFilter" aria-label="Filter delivery orders by status">
-              <option value="">All Statuses</option>
-              <option value="PENDING">Pending</option>
-              <option value="ACCEPTED">Accepted</option>
-              <option value="OUT_FOR_DELIVERY">Out for Delivery</option>
-              <option value="DELIVERED">Delivered</option>
-              <option value="CANCELLED">Cancelled</option>
-              <option value="BREAK">Break</option>
-              <option value="EXPIRED">Expired</option>
-            </select>
-          </label>
-          <label id="pickupStatusFilterLabel" class="orders-status-field" hidden>
-            <span>Status</span>
-            <select id="pickupStatusFilter" aria-label="Filter pickup orders by status">
-              <option value="">All Statuses</option>
-              <option value="PENDING">Pending</option>
-              <option value="ACCEPTED">Accepted</option>
-              <option value="DELIVERED">Delivered</option>
-              <option value="CANCELLED">Cancelled</option>
-            </select>
-          </label>
+          <div id="deliveryStatusFilterLabel" class="orders-status-field status-multiselect" data-fulfillment="delivery">
+            <span class="orders-filter-label">Status</span>
+            <button
+              type="button"
+              id="deliveryStatusFilterToggle"
+              class="status-multiselect-toggle"
+              aria-haspopup="true"
+              aria-expanded="false"
+              aria-controls="deliveryStatusFilterMenu"
+              aria-label="Filter delivery orders by status"
+            >
+              <span id="deliveryStatusFilterSummary" class="status-multiselect-summary">All Statuses</span>
+              <span class="status-multiselect-caret" aria-hidden="true">▾</span>
+            </button>
+            <div id="deliveryStatusFilterMenu" class="status-multiselect-popover" role="region" aria-label="Delivery status options" hidden>
+              <div class="status-multiselect-actions">
+                <button type="button" id="deliveryStatusSelectAll" class="status-multiselect-action-btn" data-status-action="select-all" data-fulfillment="delivery">Select All</button>
+                <button type="button" id="deliveryStatusClearAll" class="status-multiselect-action-btn" data-status-action="clear-all" data-fulfillment="delivery">Clear All</button>
+              </div>
+              <div id="deliveryStatusFilterOptions" class="status-multiselect-options"></div>
+            </div>
+          </div>
+          <div id="pickupStatusFilterLabel" class="orders-status-field status-multiselect" data-fulfillment="pickup" hidden>
+            <span class="orders-filter-label">Status</span>
+            <button
+              type="button"
+              id="pickupStatusFilterToggle"
+              class="status-multiselect-toggle"
+              aria-haspopup="true"
+              aria-expanded="false"
+              aria-controls="pickupStatusFilterMenu"
+              aria-label="Filter pickup orders by status"
+            >
+              <span id="pickupStatusFilterSummary" class="status-multiselect-summary">All Statuses</span>
+              <span class="status-multiselect-caret" aria-hidden="true">▾</span>
+            </button>
+            <div id="pickupStatusFilterMenu" class="status-multiselect-popover" role="region" aria-label="Pickup status options" hidden>
+              <div class="status-multiselect-actions">
+                <button type="button" id="pickupStatusSelectAll" class="status-multiselect-action-btn" data-status-action="select-all" data-fulfillment="pickup">Select All</button>
+                <button type="button" id="pickupStatusClearAll" class="status-multiselect-action-btn" data-status-action="clear-all" data-fulfillment="pickup">Clear All</button>
+              </div>
+              <div id="pickupStatusFilterOptions" class="status-multiselect-options"></div>
+            </div>
+          </div>
           <label>
             <span id="ordersDateLabel">Delivery start date</span>
             <input id="ordersCreatedDate" type="date" />

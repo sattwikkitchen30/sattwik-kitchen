@@ -26,11 +26,13 @@ const { signCustomerToken } = require('../server/middleware/customerAuth');
 const { wrapRouter } = require('../server/utils/asyncRoutes');
 const {
   MIGRATION_KEY,
+  MIGRATION_DEFAULT_PASSWORD,
   sanitizeMongoUri,
   isLocalMongoUri,
   runDryRun,
   executeOneTimePasswordReset,
-  restoreCustomerBackup
+  restoreCustomerBackup,
+  verifyMigrationCompletion
 } = require('../server/utils/resetCustomerPasswordsMigration');
 const { resolveMigrationConnection } = require('../server/scripts/resetExistingCustomerPasswords');
 
@@ -131,6 +133,7 @@ describe('One-Time Customer Password Migration & First-Login Enforcement', () =>
   });
 
   it('1. sanitizeMongoUri hides credentials, --production rejects local URIs, and server startup does not auto-reset passwords', () => {
+    assert.equal(MIGRATION_DEFAULT_PASSWORD, 'Hello@123');
     assert.equal(
       sanitizeMongoUri('mongodb+srv://dbuser:SuperSecret99@cluster0.example.mongodb.net/sattwik?retryWrites=true'),
       'mongodb+srv://***:***@cluster0.example.mongodb.net/sattwik'
@@ -186,6 +189,17 @@ describe('One-Time Customer Password Migration & First-Login Enforcement', () =>
       email: `already.forced.${nonce}@example.com`,
       area: 'Surrey',
       address: '200 Surrey St',
+      passwordHash: bcrypt.hashSync('Hello@123', 4),
+      mustChangePassword: true,
+      tokenVersion: 0
+    });
+    const lowercaseHelloCust = await Customer.create({
+      firstName: 'Lowercase',
+      lastName: 'Hello',
+      phone: '6045550104',
+      email: `lowercase.hello.${nonce}@example.com`,
+      area: 'Richmond',
+      address: '400 No 3 Rd',
       passwordHash: bcrypt.hashSync('hello@123', 4),
       mustChangePassword: true,
       tokenVersion: 0
@@ -201,7 +215,7 @@ describe('One-Time Customer Password Migration & First-Login Enforcement', () =>
       mustChangePassword: false,
       tokenVersion: 0
     });
-    createdCustomerIds.push(alreadyDefaultCust._id, missingPwCust._id);
+    createdCustomerIds.push(alreadyDefaultCust._id, lowercaseHelloCust._id, missingPwCust._id);
 
     const summary = await runDryRun({
       CustomerModel: Customer,
@@ -238,6 +252,11 @@ describe('One-Time Customer Password Migration & First-Login Enforcement', () =>
     const forcedEntry = summary.customers.find((c) => c.customerId === String(alreadyDefaultCust._id));
     assert.equal(forcedEntry.classification, 'already_default_and_forced');
     assert.equal(forcedEntry.willBeModified, false);
+
+    // Lowercase hello@123 must still be flagged for reset to uppercase Hello@123
+    const lowercaseEntry = summary.customers.find((c) => c.customerId === String(lowercaseHelloCust._id));
+    assert.equal(lowercaseEntry.classification, 'legacy_password_reset');
+    assert.equal(lowercaseEntry.willBeModified, true);
 
     const afterDryRun = await Customer.findById(cust._id).select('+passwordHash').lean();
     assert.equal(afterDryRun.passwordHash, oldHash);
@@ -339,25 +358,42 @@ describe('One-Time Customer Password Migration & First-Login Enforcement', () =>
     assert.ok(result.totalResetCount >= 2);
     assert.ok(fs.existsSync(result.backupFile));
 
+    // Post-apply verification confirms every customer matches Hello@123 + mustChangePassword: true
+    const verification = await verifyMigrationCompletion({
+      CustomerModel: Customer,
+      MigrationStateModel: MigrationState,
+      AdminModel: Admin,
+      DeliveryMemberModel: DeliveryMember,
+      dbName: mongoose.connection.name,
+      targetDatabase: isolatedTestUri
+    });
+    assert.equal(verification.verified, true);
+    assert.equal(verification.failedCount, 0);
+
     // Pre-reset token invalidated because tokenVersion bumped
     const staleOrdersRes = await apiRequest('GET', '/api/customer-orders', { token: preResetToken });
     assert.equal(staleOrdersRes.status, 401);
 
-    // Old password rejected
+    // Old password and wrong-case lowercase 'hello@123' rejected
     const oldLoginRes = await apiRequest('POST', '/api/customer-auth/login', {
       body: { email: existingCustomer.email, password: oldCustomerPw }
     });
     assert.equal(oldLoginRes.status, 401);
 
-    // New default password hello@123 logs in both previously-registered & legacy no-pw customer
-    const loginRes = await apiRequest('POST', '/api/customer-auth/login', {
+    const wrongCaseLoginRes = await apiRequest('POST', '/api/customer-auth/login', {
       body: { email: existingCustomer.email, password: 'hello@123' }
+    });
+    assert.equal(wrongCaseLoginRes.status, 401);
+
+    // Case-sensitive default password Hello@123 logs in both previously-registered & legacy no-pw customer
+    const loginRes = await apiRequest('POST', '/api/customer-auth/login', {
+      body: { email: existingCustomer.email, password: 'Hello@123' }
     });
     assert.equal(loginRes.status, 200);
     assert.equal(loginRes.body.customer.mustChangePassword, true);
 
     const legacyLoginRes = await apiRequest('POST', '/api/customer-auth/login', {
-      body: { email: legacyNoPwCustomer.email, password: 'hello@123' }
+      body: { email: legacyNoPwCustomer.email, password: 'Hello@123' }
     });
     assert.equal(legacyLoginRes.status, 200);
     assert.equal(legacyLoginRes.body.customer.mustChangePassword, true);
@@ -394,7 +430,7 @@ describe('One-Time Customer Password Migration & First-Login Enforcement', () =>
     const newPersonalPw = 'SitaPersonalNew#2026';
     const changeRes = await apiRequest('POST', '/api/customer-auth/change-password', {
       body: {
-        currentPassword: 'hello@123',
+        currentPassword: 'Hello@123',
         newPassword: newPersonalPw,
         confirmPassword: newPersonalPw
       },
@@ -488,7 +524,7 @@ describe('One-Time Customer Password Migration & First-Login Enforcement', () =>
         backupDir: tempBackupDir,
         dbName: mongoose.connection.name,
         targetDatabase: isolatedTestUri,
-        hashFn: () => bcrypt.hashSync('hello@123', 4),
+        hashFn: () => bcrypt.hashSync('Hello@123', 4),
         simulateFailureAfterCount: failAfter
       });
     }, /Simulated migration interruption/);
@@ -502,7 +538,7 @@ describe('One-Time Customer Password Migration & First-Login Enforcement', () =>
     // Confirm c1 (before interruption) was reset while c2 (after interruption) still has origPw2
     const midC1 = await Customer.findById(c1._id).select('+passwordHash').lean();
     const midC2 = await Customer.findById(c2._id).select('+passwordHash').lean();
-    assert.ok(bcrypt.compareSync('hello@123', midC1.passwordHash));
+    assert.ok(bcrypt.compareSync('Hello@123', midC1.passwordHash));
     assert.ok(bcrypt.compareSync(origPw2, midC2.passwordHash));
     const c1HashBeforeResume = midC1.passwordHash;
     const c1TokenVersionBeforeResume = midC1.tokenVersion;
@@ -514,7 +550,7 @@ describe('One-Time Customer Password Migration & First-Login Enforcement', () =>
       backupDir: tempBackupDir,
       dbName: mongoose.connection.name,
       targetDatabase: isolatedTestUri,
-      hashFn: () => bcrypt.hashSync('hello@123', 4)
+      hashFn: () => bcrypt.hashSync('Hello@123', 4)
     });
     assert.equal(resumed.alreadyCompleted, false);
     assert.equal(resumed.resumed, true);
@@ -525,7 +561,7 @@ describe('One-Time Customer Password Migration & First-Login Enforcement', () =>
     const postC2 = await Customer.findById(c2._id).select('+passwordHash').lean();
     assert.equal(postC1.passwordHash, c1HashBeforeResume, 'Already-processed c1 must not be re-reset on resume');
     assert.equal(postC1.tokenVersion, c1TokenVersionBeforeResume, 'Already-processed c1 tokenVersion must remain unchanged');
-    assert.ok(bcrypt.compareSync('hello@123', postC2.passwordHash));
+    assert.ok(bcrypt.compareSync('Hello@123', postC2.passwordHash));
     assert.equal(postC1.mustChangePassword, true);
     assert.equal(postC2.mustChangePassword, true);
 
@@ -627,13 +663,13 @@ describe('One-Time Customer Password Migration & First-Login Enforcement', () =>
       MigrationStateModel: MigrationState,
       backupDir: tempBackupDir,
       dbName: mongoose.connection.name,
-      targetDatabase: 'mongodb://127.0.0.1:27017/sattwik-kitchen-test',
-      hashFn: () => bcrypt.hashSync('hello@123', 4)
+      targetDatabase: isolatedTestUri,
+      hashFn: () => bcrypt.hashSync('Hello@123', 4)
     });
     assert.ok(repaired.totalResetCount >= 1);
 
     const pqrLogin = await apiRequest('POST', '/api/customer-auth/login', {
-      body: { email: missedCust.email, password: 'hello@123' }
+      body: { email: missedCust.email, password: 'Hello@123' }
     });
     assert.equal(pqrLogin.status, 200);
     assert.equal(pqrLogin.body.customer.mustChangePassword, true);

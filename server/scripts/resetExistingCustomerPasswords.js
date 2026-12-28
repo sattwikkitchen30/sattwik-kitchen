@@ -12,7 +12,8 @@ const {
   isLocalMongoUri,
   runDryRun,
   executeOneTimePasswordReset,
-  restoreCustomerBackup
+  restoreCustomerBackup,
+  verifyMigrationCompletion
 } = require('../utils/resetCustomerPasswordsMigration');
 
 function parseArgs(argv) {
@@ -27,7 +28,8 @@ function parseArgs(argv) {
   return {
     production: args.has('--production'),
     apply: args.has('--apply'),
-    dryRun: args.has('--dry-run') || (!args.has('--apply') && !args.has('--restore') && !argv.some((a) => a.startsWith('--restore='))),
+    verifyOnly: args.has('--verify'),
+    dryRun: args.has('--dry-run') || (!args.has('--apply') && !args.has('--verify') && !args.has('--restore') && !argv.some((a) => a.startsWith('--restore='))),
     restoreFile: getValue('--restore'),
     backupDir: getValue('--backup-dir') || path.resolve(__dirname, '../../backups')
   };
@@ -83,6 +85,20 @@ async function main() {
       return;
     }
 
+    if (options.verifyOnly) {
+      const verification = await verifyMigrationCompletion({
+        CustomerModel: Customer,
+        MigrationStateModel: MigrationState,
+        AdminModel: Admin,
+        DeliveryMemberModel: DeliveryMember,
+        dbName,
+        targetDatabase
+      });
+      console.log(JSON.stringify({ mode: 'verify', production: options.production, ...verification }, null, 2));
+      if (!verification.verified) process.exitCode = 1;
+      return;
+    }
+
     const result = await executeOneTimePasswordReset({
       CustomerModel: Customer,
       MigrationStateModel: MigrationState,
@@ -90,7 +106,16 @@ async function main() {
       dbName,
       targetDatabase
     });
-    console.log(JSON.stringify({ mode: 'apply', production: options.production, databaseName: dbName, ...result }, null, 2));
+    const verification = await verifyMigrationCompletion({
+      CustomerModel: Customer,
+      MigrationStateModel: MigrationState,
+      AdminModel: Admin,
+      DeliveryMemberModel: DeliveryMember,
+      dbName,
+      targetDatabase
+    });
+    console.log(JSON.stringify({ mode: 'apply', production: options.production, databaseName: dbName, ...result, verification }, null, 2));
+    if (!verification.verified) process.exitCode = 1;
   } finally {
     await mongoose.disconnect();
   }

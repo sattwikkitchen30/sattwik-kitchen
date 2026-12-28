@@ -3,9 +3,10 @@
 const fs = require('fs');
 const path = require('path');
 const bcrypt = require('bcryptjs');
-const { DEFAULT_CUSTOMER_PASSWORD, BCRYPT_ROUNDS } = require('./customerAccount');
+const { BCRYPT_ROUNDS } = require('./customerAccount');
 
-const MIGRATION_KEY = 'reset-existing-customers-default-password-v1';
+const MIGRATION_KEY = 'reset-existing-customers-default-password-Hello123-v2';
+const MIGRATION_DEFAULT_PASSWORD = 'Hello@123';
 
 /**
  * Redact username and password from MongoDB connection URIs before displaying or recording.
@@ -60,10 +61,10 @@ function buildSafeTimestamp() {
  *
  * Returns one of 5 mutually exclusive classifications:
  * - 'already_changed_post_migration': completed post-migration password change (or post-migration signup)
- * - 'already_default_and_forced': already has bcrypt hash of `hello@123` and `mustChangePassword: true`
- * - 'needs_flag_only': already has `hello@123` hash but `mustChangePassword` is false
+ * - 'already_default_and_forced': already has bcrypt hash of `Hello@123` and `mustChangePassword: true`
+ * - 'needs_flag_only': already has `Hello@123` hash but `mustChangePassword` is false
  * - 'missing_password_hash': passwordHash is empty or missing
- * - 'legacy_password_reset': has a non-empty pre-migration passwordHash that does not match `hello@123`
+ * - 'legacy_password_reset': has a non-empty pre-migration passwordHash that does not match `Hello@123`
  */
 function classifyCustomerAccount(customer, migrationState = null) {
   if (!customer) return 'skip';
@@ -98,7 +99,7 @@ function classifyCustomerAccount(customer, migrationState = null) {
 
   let matchesDefault = false;
   try {
-    matchesDefault = bcrypt.compareSync(DEFAULT_CUSTOMER_PASSWORD, hash);
+    matchesDefault = bcrypt.compareSync(MIGRATION_DEFAULT_PASSWORD, hash);
   } catch (_err) {
     matchesDefault = false;
   }
@@ -381,7 +382,7 @@ async function executeOneTimePasswordReset({
 
   const computeHash = typeof hashFn === 'function'
     ? hashFn
-    : () => bcrypt.hash(DEFAULT_CUSTOMER_PASSWORD, BCRYPT_ROUNDS);
+    : () => bcrypt.hash(MIGRATION_DEFAULT_PASSWORD, BCRYPT_ROUNDS);
 
   let resetInThisRun = 0;
   try {
@@ -476,8 +477,76 @@ async function restoreCustomerBackup({ CustomerModel, MigrationStateModel = null
   };
 }
 
+/**
+ * Verify every customer account in the target collection after migration:
+ * confirms bcrypt hash matches exact `Hello@123` (or post-migration personal change),
+ * `mustChangePassword` is enabled, and no accounts were skipped.
+ * Never logs PII or password hashes.
+ */
+async function verifyMigrationCompletion({
+  CustomerModel,
+  MigrationStateModel = null,
+  AdminModel = null,
+  DeliveryMemberModel = null,
+  dbName = '',
+  targetDatabase = ''
+}) {
+  const existingState = MigrationStateModel
+    ? await MigrationStateModel.findOne({ key: MIGRATION_KEY }).lean()
+    : null;
+
+  const customers = await CustomerModel.find({})
+    .select('_id passwordHash mustChangePassword passwordChangedAt createdAt')
+    .sort({ _id: 1 })
+    .lean();
+
+  let verifiedDefaultAndForcedCount = 0;
+  let changedPostMigrationCount = 0;
+  const failedCustomerIds = [];
+
+  for (const customer of customers) {
+    const classification = classifyCustomerAccount(customer, existingState);
+    if (classification === 'already_default_and_forced') {
+      if (customer.passwordHash !== MIGRATION_DEFAULT_PASSWORD) {
+        verifiedDefaultAndForcedCount += 1;
+      } else {
+        failedCustomerIds.push(String(customer._id));
+      }
+    } else if (classification === 'already_changed_post_migration') {
+      changedPostMigrationCount += 1;
+    } else {
+      failedCustomerIds.push(String(customer._id));
+    }
+  }
+
+  const adminCount = AdminModel && typeof AdminModel.countDocuments === 'function'
+    ? await AdminModel.countDocuments({})
+    : null;
+  const deliveryMemberCount = DeliveryMemberModel && typeof DeliveryMemberModel.countDocuments === 'function'
+    ? await DeliveryMemberModel.countDocuments({})
+    : null;
+
+  return {
+    verified: failedCustomerIds.length === 0,
+    databaseName: dbName || CustomerModel.db?.name || 'unknown',
+    targetDatabase: sanitizeMongoUri(targetDatabase),
+    collectionName: CustomerModel.collection?.name || 'customers',
+    totalCustomers: customers.length,
+    verifiedCount: verifiedDefaultAndForcedCount,
+    changedPostMigrationCount,
+    failedCount: failedCustomerIds.length,
+    failedCustomerIds,
+    protectedAccounts: {
+      admins: adminCount,
+      deliveryMembers: deliveryMemberCount,
+      willBeModified: 0
+    }
+  };
+}
+
 module.exports = {
   MIGRATION_KEY,
+  MIGRATION_DEFAULT_PASSWORD,
   sanitizeMongoUri,
   isLocalMongoUri,
   classifyCustomerAccount,
@@ -485,5 +554,6 @@ module.exports = {
   createCustomerBackup,
   runDryRun,
   executeOneTimePasswordReset,
-  restoreCustomerBackup
+  restoreCustomerBackup,
+  verifyMigrationCompletion
 };

@@ -8,6 +8,16 @@ const deliveryStatusSteps = ['PENDING', 'ACCEPTED', 'PACKED', 'OUT_FOR_DELIVERY'
 
 if (!token) window.location.href = `/customer/login.html?return=${encodeURIComponent('/customer/orders.html')}`;
 
+(function redirectIfPendingPasswordChange() {
+  if (!token) return;
+  try {
+    const stored = JSON.parse(localStorage.getItem('sattwikCustomer') || 'null');
+    if (stored && stored.mustChangePassword) {
+      window.location.replace(`/customer/login.html?forcePasswordChange=1&return=${encodeURIComponent('/customer/orders.html')}`);
+    }
+  } catch (_e) { /* ignore parse errors */ }
+})();
+
 // Current active tab (component-level tab state)
 let activeTab = 'ongoing';
 // All loaded fulfillment components (flat list derived from API orders)
@@ -644,6 +654,10 @@ async function loadOrders() {
   try {
     const response = await fetch('/api/customer-orders', { headers: { Authorization: `Bearer ${token}` } });
     const data = await response.json();
+    if (response.status === 403 && data?.code === 'PASSWORD_CHANGE_REQUIRED') {
+      window.location.replace(`/customer/login.html?forcePasswordChange=1&return=${encodeURIComponent('/customer/orders.html')}`);
+      return;
+    }
     if (!response.ok) throw new Error(data.message || 'Could not load orders');
     renderOrders(data.orders || []);
   } catch (error) {
@@ -844,6 +858,10 @@ async function fetchLatestCustomerProfile() {
       if (data && data.customer) {
         currentCustomerData = data.customer;
         localStorage.setItem('sattwikCustomer', JSON.stringify(data.customer));
+        if (data.customer.mustChangePassword) {
+          window.location.replace(`/customer/login.html?forcePasswordChange=1&return=${encodeURIComponent('/customer/orders.html')}`);
+          return null;
+        }
         return data.customer;
       }
     }

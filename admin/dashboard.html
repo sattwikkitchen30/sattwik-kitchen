@@ -754,20 +754,50 @@
         <h3 id="manualOrderTitle">Add Delivery Order</h3>
         <button type="button" class="modal-close" id="manualOrderCloseBtn" aria-label="Close">&times;</button>
       </div>
-      <form id="manualOrderForm" class="stacked-form" novalidate>
-        <div class="manual-order-row-2col">
-          <label>Customer First Name<input id="manualFirstName" type="text" required autocomplete="given-name" /></label>
-          <label>Customer Last Name<input id="manualLastName" type="text" required autocomplete="family-name" /></label>
+      <form id="manualOrderForm" class="stacked-form" autocomplete="off" novalidate>
+        <input id="manualCustomerId" type="hidden" value="" />
+        <div id="manualSelectedCustomerBanner" class="manual-selected-customer-banner" hidden>
+          <span id="manualSelectedCustomerSummary" class="manual-selected-customer-summary"></span>
+          <button type="button" id="manualClearCustomerBtn" class="manual-clear-customer-btn">Change / Clear Customer</button>
         </div>
         <div class="manual-order-row-2col">
-          <label>Phone<input id="manualPhone" type="tel" required autocomplete="tel" /></label>
-          <label>Email<input id="manualEmail" type="email" required autocomplete="email" /></label>
+          <div class="manual-customer-field" id="manualFirstNameAutocomplete">
+            <label for="manualFirstName">Customer First Name</label>
+            <input
+              id="manualFirstName"
+              type="text"
+              required
+              autocomplete="new-password"
+              data-lpignore="true"
+              data-1p-ignore="true"
+              placeholder="Search existing customer or type first name"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded="false"
+              aria-controls="manualCustomerDropdown"
+            />
+            <div
+              id="manualCustomerDropdown"
+              class="customer-autocomplete-dropdown"
+              role="listbox"
+              aria-label="Matching customers"
+              hidden
+            ></div>
+          </div>
+          <label>Customer Last Name<input id="manualLastName" type="text" required autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" /></label>
+        </div>
+        <div class="manual-order-row-2col">
+          <label>Phone<input id="manualPhone" type="tel" required autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" /></label>
+          <label>Email<input id="manualEmail" type="email" required autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" /></label>
+        </div>
+        <div class="manual-order-row-2col" id="manualCustomerLocationRow">
+          <label id="manualAreaLabel">Area<input id="manualArea" type="text" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="Delivery area" /></label>
+          <label id="manualAddressLabel">Delivery Address <input id="manualAddress" type="text" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" /></label>
         </div>
         <div class="manual-order-row-2col">
           <label>Amount ($)<input id="manualAmount" type="number" min="0" step="0.01" required /></label>
           <label id="manualPickupDateField">Order Date (Pickup Date / Delivery Start Date)<input id="manualPickupDate" type="date" required /></label>
         </div>
-        <label id="manualAddressLabel">Delivery Address <input id="manualAddress" type="text" autocomplete="street-address" /></label>
         <p id="manualOrderFulfillment" class="manual-order-fulfillment">Delivery order</p>
         <div id="manualSubscriptionPlansSection" class="manual-subscription-plans-section">
           <h4 class="tiffin-items-section-title" id="manualOrderPlansTitle">Subscription Plans</h4>

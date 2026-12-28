@@ -111,3 +111,40 @@ document.getElementById('forcePasswordChangeForm')?.addEventListener('submit', a
     authMessage.textContent = error.message || 'Failed to update password.';
   }
 });
+
+// Resume mandatory password change if returning with a pending temporary-password session
+(async function restorePendingForcePasswordChange() {
+  const token = localStorage.getItem('sattwikCustomerToken') || '';
+  if (!token) return;
+  let storedCustomer = null;
+  try {
+    const raw = localStorage.getItem('sattwikCustomer');
+    if (raw) storedCustomer = JSON.parse(raw);
+  } catch (_e) {
+    storedCustomer = null;
+  }
+  const wantsForce = new URLSearchParams(window.location.search).get('forcePasswordChange') === '1';
+  if (!wantsForce && !storedCustomer?.mustChangePassword) return;
+
+  try {
+    const res = await fetch('/api/customer-auth/me', {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (!res.ok) {
+      localStorage.removeItem('sattwikCustomerToken');
+      localStorage.removeItem('sattwikCustomer');
+      return;
+    }
+    const meData = await res.json();
+    if (meData?.customer?.mustChangePassword) {
+      promptPasswordChange({ token, customer: meData.customer });
+    } else if (meData?.customer) {
+      localStorage.setItem('sattwikCustomer', JSON.stringify(meData.customer));
+      if (wantsForce) finishAuth({ token, customer: meData.customer });
+    }
+  } catch (_e) {
+    if (storedCustomer?.mustChangePassword) {
+      promptPasswordChange({ token, customer: storedCustomer });
+    }
+  }
+})();

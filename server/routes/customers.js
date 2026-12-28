@@ -1,14 +1,14 @@
 const router = require('express').Router();
-const crypto = require('crypto');
-const bcrypt = require('bcryptjs');
 const { authRequired } = require('../middleware/auth');
 const { customerAuthRequired } = require('../middleware/customerAuth');
 const { updateCustomerProfile } = require('./customerAuth');
 const Customer = require('../models/Customer');
 const Order = require('../models/Order');
 const mongoose = require('mongoose');
-
-const DEFAULT_CUSTOMER_PASSWORD = 'hello@123';
+const {
+  DEFAULT_CUSTOMER_PASSWORD,
+  buildNewCustomerPayload
+} = require('../utils/customerAccount');
 
 router.post('/', authRequired, async (req, res) => {
   try {
@@ -65,21 +65,18 @@ router.post('/', authRequired, async (req, res) => {
       return res.status(409).json({ message: 'A customer with this email address already exists.' });
     }
 
-    // Assign default temporary password hello@123 and hash it securely
+    // Assign centralized default temporary password hello@123 and hash it securely
     const temporaryPassword = DEFAULT_CUSTOMER_PASSWORD;
-    const passwordHash = bcrypt.hashSync(temporaryPassword, 12);
-
-    const customer = new Customer({
-      firstName,
-      lastName: lastName || 'Customer',
-      phone,
-      email,
-      area,
-      address,
-      passwordHash,
-      mustChangePassword: true,
-      tokenVersion: 0
-    });
+    const customer = new Customer(
+      buildNewCustomerPayload({
+        firstName,
+        lastName: lastName || 'Customer',
+        phone,
+        email,
+        area,
+        address
+      })
+    );
 
     await customer.save();
 
@@ -119,19 +116,80 @@ router.post('/', authRequired, async (req, res) => {
   }
 });
 
+function escapeRegex(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+router.get('/search', authRequired, async (req, res) => {
+  try {
+    const rawQuery = req.query.q !== undefined
+      ? req.query.q
+      : (req.query.firstName !== undefined ? req.query.firstName : req.query.search);
+    const queryText = String(rawQuery || '').trim();
+    const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 30));
+
+    const match = {};
+    if (queryText) {
+      match.firstName = new RegExp(escapeRegex(queryText), 'i');
+    }
+
+    const fetchLimit = queryText ? Math.max(limit * 2, 60) : limit;
+    const candidates = await Customer.find(match)
+      .select('_id firstName lastName phone email area address')
+      .sort({ firstName: 1, lastName: 1, createdAt: -1 })
+      .limit(fetchLimit)
+      .lean();
+
+    const lowerQuery = queryText.toLowerCase();
+    const ranked = queryText
+      ? [...candidates].sort((a, b) => {
+          const aPrefix = String(a.firstName || '').toLowerCase().startsWith(lowerQuery) ? 0 : 1;
+          const bPrefix = String(b.firstName || '').toLowerCase().startsWith(lowerQuery) ? 0 : 1;
+          if (aPrefix !== bPrefix) return aPrefix - bPrefix;
+          const firstCmp = String(a.firstName || '').localeCompare(String(b.firstName || ''), undefined, { sensitivity: 'base' });
+          if (firstCmp !== 0) return firstCmp;
+          return String(a.lastName || '').localeCompare(String(b.lastName || ''), undefined, { sensitivity: 'base' });
+        })
+      : candidates;
+
+    const customers = ranked.slice(0, limit).map((customer) => ({
+      _id: customer._id,
+      id: String(customer._id),
+      firstName: customer.firstName || '',
+      lastName: customer.lastName || '',
+      fullName: `${customer.firstName || ''} ${customer.lastName || ''}`.trim(),
+      phone: customer.phone || '',
+      email: customer.email || '',
+      area: customer.area || '',
+      address: customer.address || ''
+    }));
+
+    return res.json({ customers });
+  } catch (err) {
+    console.error('[customers] Search customers failed:', err.message);
+    return res.status(500).json({ message: 'Could not search customers.' });
+  }
+});
+
 router.get('/', authRequired, async (req, res) => {
   const { search, area, page = 1, limit = 15 } = req.query;
   const match = {};
   if (search) {
-    match.$or = ['firstName', 'lastName', 'phone', 'email'].map((field) => ({ [field]: new RegExp(search, 'i') }));
+    const escapedSearch = escapeRegex(String(search).trim());
+    match.$or = ['firstName', 'lastName', 'phone', 'email'].map((field) => ({ [field]: new RegExp(escapedSearch, 'i') }));
   }
-  if (area) match.area = new RegExp(area, 'i');
+  if (area) match.area = new RegExp(escapeRegex(String(area).trim()), 'i');
 
   const p = Math.max(1, parseInt(page, 10) || 1);
   const l = Math.min(100, parseInt(limit, 10) || 15);
 
   const [data, total] = await Promise.all([
-    Customer.find(match).sort('-createdAt').skip((p - 1) * l).limit(l).lean(),
+    Customer.find(match)
+      .select('_id firstName lastName phone email area address isDemo createdAt updatedAt')
+      .sort('-createdAt')
+      .skip((p - 1) * l)
+      .limit(l)
+      .lean(),
     Customer.countDocuments(match)
   ]);
 

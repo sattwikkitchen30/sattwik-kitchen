@@ -35,6 +35,7 @@ let adminToken;
 let Customer;
 let Order;
 const createdCustomerIds = [];
+const createdOrderIds = [];
 
 const Admin = require('../server/models/Admin');
 const { signToken } = require('../server/middleware/auth');
@@ -83,6 +84,7 @@ describe('Admin Add Customer Feature & Password Workflow', () => {
     // Mount routers
     app.use('/api/customers', require('../server/routes/customers'));
     app.use('/api/customer-auth', require('../server/routes/customerAuth'));
+    app.use('/api/orders', require('../server/routes/orders'));
 
     await new Promise((resolve) => {
       server = http.createServer(app);
@@ -102,6 +104,9 @@ describe('Admin Add Customer Feature & Password Workflow', () => {
       await new Promise((r) => server.close(r));
     }
     if (mockAdminDoc) await Admin.deleteOne({ _id: mockAdminDoc._id });
+    if (createdOrderIds.length > 0) {
+      await Order.deleteMany({ _id: { $in: createdOrderIds } });
+    }
     if (createdCustomerIds.length > 0) {
       await Customer.deleteMany({ _id: { $in: createdCustomerIds } });
     }
@@ -462,6 +467,213 @@ describe('Admin Add Customer Feature & Password Workflow', () => {
 
     assert.ok(customerJs.includes('mustChangePassword'), 'customer.js must handle mustChangePassword flag');
     assert.ok(customerJs.includes('/api/customer-auth/change-password'), 'customer.js must submit to /change-password');
+  });
+
+  it('11. Admin -> Orders -> Create Order for new customer assigns hello@123, sets mustChangePassword, and enforces first-login change', async () => {
+    const nonce = Date.now();
+    const orderEmail = `order.newcust.${nonce}@example.com`;
+    const futureDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Vancouver' }).format(
+      new Date(Date.now() + 2 * 86400000)
+    );
+
+    const orderRes = await apiRequest('POST', '/api/orders/manual', {
+      body: {
+        firstName: 'Meera',
+        lastName: 'Nair',
+        phone: '604-555-7100',
+        email: orderEmail,
+        address: '8901 Oak St, Vancouver, BC',
+        fulfillment: 'delivery',
+        amount: 45,
+        pickupDate: futureDate,
+        plans: [],
+        items: [
+          { productName: 'Small Dal', category: 'Tiffin Preparation', fulfillment: 'delivery', priceAtPurchase: 0, quantity: 1 }
+        ]
+      },
+      token: adminToken
+    });
+
+    assert.equal(orderRes.status, 201);
+    assert.ok(orderRes.body.order);
+    createdOrderIds.push(orderRes.body.order._id);
+
+    const createdCust = await Customer.findOne({ email: orderEmail }).select('+passwordHash');
+    assert.ok(createdCust, 'Customer must be created in Customer collection');
+    createdCustomerIds.push(createdCust._id);
+
+    assert.equal(createdCust.mustChangePassword, true, 'mustChangePassword must be true for new order customer');
+    assert.notEqual(createdCust.passwordHash, 'hello@123', 'Password must not be stored in plain text');
+    assert.ok(bcrypt.compareSync('hello@123', createdCust.passwordHash), 'Default password must be hello@123');
+
+    // Customer can log in with hello@123 and receives mustChangePassword: true
+    const loginRes = await apiRequest('POST', '/api/customer-auth/login', {
+      body: { email: orderEmail, password: 'hello@123' }
+    });
+    assert.equal(loginRes.status, 200);
+    assert.equal(loginRes.body.customer.mustChangePassword, true);
+
+    // Customer updates password via /change-password
+    const changeRes = await apiRequest('POST', '/api/customer-auth/change-password', {
+      body: {
+        currentPassword: 'hello@123',
+        newPassword: 'MeeraStrongPassword#1',
+        confirmPassword: 'MeeraStrongPassword#1'
+      },
+      token: loginRes.body.token
+    });
+    assert.equal(changeRes.status, 200);
+    assert.equal(changeRes.body.customer.mustChangePassword, false);
+
+    // Old default password is now rejected; new password works
+    const oldLoginRes = await apiRequest('POST', '/api/customer-auth/login', {
+      body: { email: orderEmail, password: 'hello@123' }
+    });
+    assert.equal(oldLoginRes.status, 401);
+
+    const newLoginRes = await apiRequest('POST', '/api/customer-auth/login', {
+      body: { email: orderEmail, password: 'MeeraStrongPassword#1' }
+    });
+    assert.equal(newLoginRes.status, 200);
+    assert.equal(newLoginRes.body.customer.mustChangePassword, false);
+  });
+
+  it('12. Creating an order for an existing registered customer preserves password, mustChangePassword, and prevents duplicates', async () => {
+    const nonce = Date.now();
+    const existingEmail = `existing.protected.${nonce}@example.com`;
+    const customPassword = 'ExistingUserSecret#2026';
+
+    const signupRes = await apiRequest('POST', '/api/customer-auth/signup', {
+      body: {
+        name: 'Kiran Patel',
+        email: existingEmail,
+        phone: '604-555-8200',
+        password: customPassword,
+        address: '100 First Ave'
+      }
+    });
+    assert.equal(signupRes.status, 201);
+
+    const beforeDoc = await Customer.findOne({ email: existingEmail }).select('+passwordHash');
+    assert.ok(beforeDoc);
+    createdCustomerIds.push(beforeDoc._id);
+    const originalHash = beforeDoc.passwordHash;
+    assert.equal(beforeDoc.mustChangePassword, false);
+
+    const futureDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Vancouver' }).format(
+      new Date(Date.now() + 2 * 86400000)
+    );
+
+    // Admin creates an order using the existing customer's email (even with updated phone)
+    const orderRes = await apiRequest('POST', '/api/orders/manual', {
+      body: {
+        firstName: 'Kiran',
+        lastName: 'Patel',
+        phone: '604-555-9999',
+        email: existingEmail,
+        address: '200 Second Ave',
+        fulfillment: 'delivery',
+        amount: 60,
+        pickupDate: futureDate,
+        plans: [],
+        items: [
+          { productName: 'Small Curry', category: 'Tiffin Preparation', fulfillment: 'delivery', priceAtPurchase: 0, quantity: 1 }
+        ]
+      },
+      token: adminToken
+    });
+    assert.equal(orderRes.status, 201);
+    createdOrderIds.push(orderRes.body.order._id);
+
+    // Verify no duplicate Customer record was created for the email
+    const matchingCustomers = await Customer.find({ email: existingEmail }).select('+passwordHash');
+    assert.equal(matchingCustomers.length, 1, 'Must not create duplicate customer account for existing email');
+    assert.equal(matchingCustomers[0].passwordHash, originalHash, 'Existing passwordHash must remain untouched');
+    assert.equal(matchingCustomers[0].mustChangePassword, false, 'mustChangePassword must remain false');
+
+    // Existing user password still logs in; hello@123 is rejected
+    const customLogin = await apiRequest('POST', '/api/customer-auth/login', {
+      body: { email: existingEmail, password: customPassword }
+    });
+    assert.equal(customLogin.status, 200);
+    assert.equal(customLogin.body.customer.mustChangePassword, false);
+
+    const defaultLogin = await apiRequest('POST', '/api/customer-auth/login', {
+      body: { email: existingEmail, password: 'hello@123' }
+    });
+    assert.equal(defaultLogin.status, 401);
+  });
+
+  it('13. Duplicate customer creation via Admin -> Customers is blocked after Admin -> Orders creates customer', async () => {
+    const nonce = Date.now();
+    const sharedEmail = `shared.dup.${nonce}@example.com`;
+    const futureDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Vancouver' }).format(
+      new Date(Date.now() + 2 * 86400000)
+    );
+
+    const orderRes = await apiRequest('POST', '/api/orders/manual', {
+      body: {
+        firstName: 'Ravi',
+        lastName: 'Kumar',
+        phone: '604-555-4321',
+        email: sharedEmail,
+        address: '44 Maple St',
+        fulfillment: 'delivery',
+        amount: 30,
+        pickupDate: futureDate,
+        plans: [],
+        items: [{ productName: 'Chapati', category: 'Tiffin Preparation', fulfillment: 'delivery', priceAtPurchase: 0, quantity: 2 }]
+      },
+      token: adminToken
+    });
+    assert.equal(orderRes.status, 201);
+    createdOrderIds.push(orderRes.body.order._id);
+
+    const createdCust = await Customer.findOne({ email: sharedEmail });
+    assert.ok(createdCust);
+    createdCustomerIds.push(createdCust._id);
+
+    const dupCustomerRes = await apiRequest('POST', '/api/customers', {
+      body: {
+        name: 'Ravi Kumar',
+        email: sharedEmail,
+        phone: '604-555-0000',
+        area: 'Burnaby',
+        address: '44 Maple St'
+      },
+      token: adminToken
+    });
+    assert.equal(dupCustomerRes.status, 409);
+    assert.match(dupCustomerRes.body.message, /already exists/i);
+  });
+
+  it('14. Centralized customerAccount helper assigns hello@123 and protects existing customers', () => {
+    const {
+      DEFAULT_CUSTOMER_PASSWORD,
+      buildDefaultCustomerPasswordFields,
+      buildNewCustomerPayload
+    } = require('../server/utils/customerAccount');
+
+    assert.equal(DEFAULT_CUSTOMER_PASSWORD, 'hello@123');
+    const pwFields = buildDefaultCustomerPasswordFields();
+    assert.equal(pwFields.mustChangePassword, true);
+    assert.equal(pwFields.tokenVersion, 0);
+    assert.ok(bcrypt.compareSync('hello@123', pwFields.passwordHash));
+
+    const payload = buildNewCustomerPayload({
+      firstName: ' Test ',
+      lastName: ' ',
+      phone: ' 6045551111 ',
+      email: ' Test@Example.COM ',
+      area: ' Surrey ',
+      address: ' 123 Main '
+    });
+    assert.equal(payload.firstName, 'Test');
+    assert.equal(payload.lastName, 'Customer');
+    assert.equal(payload.phone, '6045551111');
+    assert.equal(payload.email, 'test@example.com');
+    assert.equal(payload.mustChangePassword, true);
+    assert.ok(bcrypt.compareSync('hello@123', payload.passwordHash));
   });
 
 });

@@ -393,17 +393,31 @@ function restoreCart() {
 
 restoreCart();
 
+function getStoredCustomerRecord() {
+  try {
+    const raw = localStorage.getItem('sattwikCustomer');
+    return raw ? JSON.parse(raw) : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
 function updateCustomerAuthUI() {
   customerToken = localStorage.getItem('sattwikCustomerToken') || '';
+  const storedCustomer = getStoredCustomerRecord();
+  const pendingPasswordChange = Boolean(customerToken && storedCustomer?.mustChangePassword);
   if (!customerProfileBtn && typeof document !== 'undefined') {
     customerProfileBtn = document.getElementById('customerProfileBtn');
   }
-  if (customerToken) {
+  if (customerToken && !pendingPasswordChange) {
     customerAccountLink?.classList.add('hidden');
     customerOrdersLink?.classList.remove('hidden');
     customerProfileBtn?.classList.remove('hidden');
     customerLogoutBtn?.classList.remove('hidden');
   } else {
+    if (customerAccountLink) {
+      customerAccountLink.href = pendingPasswordChange ? '/customer/login.html?forcePasswordChange=1' : '/customer/login.html';
+    }
     customerAccountLink?.classList.remove('hidden');
     customerOrdersLink?.classList.add('hidden');
     customerProfileBtn?.classList.add('hidden');
@@ -459,6 +473,14 @@ async function loadSignedInCustomer() {
     }
     const data = await response.json();
     const customer = data.customer || {};
+    localStorage.setItem('sattwikCustomer', JSON.stringify(customer));
+    if (customer.mustChangePassword) {
+      updateCustomerAuthUI();
+      if (new URLSearchParams(window.location.search).get('checkout') === '1') {
+        window.location.href = `/customer/login.html?forcePasswordChange=1&return=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+      }
+      return;
+    }
     if (customerFirstName) customerFirstName.value = customer.firstName || '';
     if (customerLastName) customerLastName.value = customer.lastName || '';
     if (customerPhone) customerPhone.value = customer.phone || '';
@@ -1455,9 +1477,16 @@ customerDetailsForm?.addEventListener('submit', async (event) => {
   }
 
   customerToken = localStorage.getItem('sattwikCustomerToken') || '';
+  const storedCustomer = getStoredCustomerRecord();
   if (!customerToken) {
     persistCart();
     showLoginRequiredModal('Please login to place your order.');
+    return;
+  }
+  if (storedCustomer?.mustChangePassword) {
+    persistCart();
+    const returnUrl = `${window.location.pathname}?checkout=1${window.location.hash || '#menu'}`;
+    window.location.href = `/customer/login.html?forcePasswordChange=1&return=${encodeURIComponent(returnUrl)}`;
     return;
   }
 
@@ -1545,6 +1574,12 @@ customerDetailsForm?.addEventListener('submit', async (event) => {
     const data = await response.json();
 
     if (!response.ok) {
+      if (response.status === 403 && data?.code === 'PASSWORD_CHANGE_REQUIRED') {
+        persistCart();
+        const returnUrl = `${window.location.pathname}?checkout=1${window.location.hash || '#menu'}`;
+        window.location.href = `/customer/login.html?forcePasswordChange=1&return=${encodeURIComponent(returnUrl)}`;
+        return;
+      }
       if (response.status === 401) {
         localStorage.removeItem('sattwikCustomerToken');
         localStorage.removeItem('sattwikCustomer');

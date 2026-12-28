@@ -464,7 +464,11 @@ async function api(path, options = {}) {
   const text = await response.text();
   let data = {};
   try { data = text ? JSON.parse(text) : {}; } catch { data = { message: text || 'Request failed' }; }
-  if (!response.ok) throw new Error(data.message || 'Request failed');
+  if (!response.ok) {
+    const err = new Error(data.message || 'Request failed');
+    err.status = response.status;
+    throw err;
+  }
   return data;
 }
 
@@ -4004,15 +4008,364 @@ let manualOrderProducts = [];    // pickup catalog products (for amount auto-cal
 let manualOrderPlans = [];       // confirmed subscription plans
 let manualOrderDeliveryPlans = []; // delivery plans loaded from backend
 
+// ─── Manual Order Customer Autocomplete state & helpers ──────────────────────
+let manualSelectedCustomerId = '';
+let manualCustomerSearchTimer = null;
+let manualCustomerSearchSeq = 0;
+let manualCustomerSearchResults = [];
+let manualCustomerActiveIndex = -1;
+
+function getManualCustomerElements() {
+  return {
+    wrapper: document.getElementById('manualFirstNameAutocomplete'),
+    customerIdInput: document.getElementById('manualCustomerId'),
+    firstNameInput: document.getElementById('manualFirstName'),
+    lastNameInput: document.getElementById('manualLastName'),
+    phoneInput: document.getElementById('manualPhone'),
+    emailInput: document.getElementById('manualEmail'),
+    areaInput: document.getElementById('manualArea'),
+    addressInput: document.getElementById('manualAddress'),
+    dropdown: document.getElementById('manualCustomerDropdown'),
+    banner: document.getElementById('manualSelectedCustomerBanner'),
+    summary: document.getElementById('manualSelectedCustomerSummary'),
+    clearBtn: document.getElementById('manualClearCustomerBtn'),
+    locationRow: document.getElementById('manualCustomerLocationRow'),
+    addressLabel: document.getElementById('manualAddressLabel')
+  };
+}
+
+function closeManualCustomerDropdown() {
+  const { firstNameInput, dropdown } = getManualCustomerElements();
+  if (dropdown) {
+    dropdown.hidden = true;
+    dropdown.innerHTML = '';
+  }
+  if (firstNameInput) {
+    firstNameInput.setAttribute?.('aria-expanded', 'false');
+  }
+  manualCustomerActiveIndex = -1;
+}
+
+function renderManualCustomerDropdown({ status = 'idle', customers = [], query = '', errorMessage = '' } = {}) {
+  const { firstNameInput, dropdown } = getManualCustomerElements();
+  if (!dropdown) return;
+
+  if (firstNameInput) {
+    firstNameInput.setAttribute?.('aria-expanded', 'true');
+  }
+
+  if (status === 'loading') {
+    dropdown.innerHTML = '<div class="customer-autocomplete-status">Searching customers...</div>';
+    dropdown.hidden = false;
+    return;
+  }
+
+  if (status === 'error') {
+    dropdown.innerHTML = `<div class="customer-autocomplete-error">${escHtml(errorMessage || 'Could not load customers.')} Enter customer details manually below.</div>`;
+    dropdown.hidden = false;
+    return;
+  }
+
+  const list = Array.isArray(customers) ? customers : [];
+  manualCustomerSearchResults = list;
+
+  if (!list.length) {
+    const trimmed = String(query || '').trim();
+    dropdown.innerHTML = `<div class="customer-autocomplete-empty">${trimmed
+      ? `No matching customers found for &ldquo;${escHtml(trimmed)}&rdquo;. Enter details below to create a new customer.`
+      : 'No existing customers found. Enter details below to create a new customer.'}</div>`;
+    dropdown.hidden = false;
+    return;
+  }
+
+  dropdown.innerHTML = list.map((customer, index) => {
+    const id = String(customer._id || customer.id || '');
+    const fullName = `${customer.firstName || ''} ${customer.lastName || ''}`.trim() || customer.fullName || 'Customer';
+    const isSelected = Boolean(manualSelectedCustomerId && id && manualSelectedCustomerId === id);
+    const isActive = index === manualCustomerActiveIndex;
+    return `
+      <button
+        type="button"
+        class="customer-autocomplete-option${isSelected ? ' is-selected' : ''}${isActive ? ' is-active' : ''}"
+        role="option"
+        aria-selected="${isSelected ? 'true' : 'false'}"
+        data-customer-index="${index}"
+        data-customer-id="${escHtml(id)}"
+      >
+        <span class="customer-option-name">${escHtml(fullName)}</span>
+        <span class="customer-option-meta">
+          <span>Phone: ${escHtml(customer.phone || '—')}</span>
+          <span>Email: ${escHtml(customer.email || '—')}</span>
+        </span>
+      </button>
+    `;
+  }).join('');
+  dropdown.hidden = false;
+}
+
+function selectManualCustomer(customer) {
+  if (!customer || typeof customer !== 'object') return;
+  const {
+    customerIdInput,
+    firstNameInput,
+    lastNameInput,
+    phoneInput,
+    emailInput,
+    areaInput,
+    addressInput,
+    banner,
+    summary
+  } = getManualCustomerElements();
+
+  const id = String(customer._id || customer.id || '');
+  manualSelectedCustomerId = id;
+  if (customerIdInput) customerIdInput.value = id;
+
+  if (firstNameInput) firstNameInput.value = customer.firstName || '';
+  if (lastNameInput) lastNameInput.value = customer.lastName || '';
+  if (phoneInput) phoneInput.value = customer.phone || '';
+  if (emailInput) emailInput.value = customer.email || '';
+  if (areaInput) areaInput.value = customer.area || '';
+  if (addressInput) addressInput.value = customer.address || '';
+
+  const fullName = `${customer.firstName || ''} ${customer.lastName || ''}`.trim() || 'Customer';
+  const descriptor = customer.email || customer.phone || '';
+  if (summary) {
+    summary.textContent = descriptor
+      ? `Existing customer selected: ${fullName} (${descriptor})`
+      : `Existing customer selected: ${fullName}`;
+  }
+  if (banner) banner.hidden = false;
+
+  const messageEl = document.getElementById('manualOrderMessage');
+  if (messageEl) messageEl.textContent = '';
+
+  closeManualCustomerDropdown();
+}
+
+function clearSelectedManualCustomer({ clearFields = true, focusFirstName = true, openDropdown = false } = {}) {
+  clearTimeout(manualCustomerSearchTimer);
+  manualSelectedCustomerId = '';
+  const {
+    customerIdInput,
+    firstNameInput,
+    lastNameInput,
+    phoneInput,
+    emailInput,
+    areaInput,
+    addressInput,
+    banner,
+    summary
+  } = getManualCustomerElements();
+
+  if (customerIdInput) customerIdInput.value = '';
+  if (summary) summary.textContent = '';
+  if (banner) banner.hidden = true;
+
+  if (clearFields) {
+    if (firstNameInput) firstNameInput.value = '';
+    if (lastNameInput) lastNameInput.value = '';
+    if (phoneInput) phoneInput.value = '';
+    if (emailInput) emailInput.value = '';
+    if (areaInput) areaInput.value = '';
+    if (addressInput) addressInput.value = '';
+  }
+
+  closeManualCustomerDropdown();
+
+  if (focusFirstName && firstNameInput) {
+    firstNameInput.focus?.();
+  }
+  if (openDropdown) {
+    searchManualCustomers(firstNameInput?.value || '', { immediate: true });
+  }
+}
+
+function normalizeAutocompleteCustomer(customer) {
+  if (!customer || typeof customer !== 'object') return null;
+  const firstName = String(customer.firstName || '').trim();
+  const lastName = String(customer.lastName || '').trim();
+  const fullName = String(customer.fullName || `${firstName} ${lastName}`.trim() || '').trim();
+  const id = String(customer._id || customer.id || '');
+  return {
+    _id: customer._id || id,
+    id,
+    firstName,
+    lastName,
+    fullName,
+    phone: String(customer.phone || ''),
+    email: String(customer.email || ''),
+    area: String(customer.area || ''),
+    address: String(customer.address || '')
+  };
+}
+
+function rankAndFilterFallbackCustomers(rawCustomers, query, limit = 30) {
+  const trimmed = String(query || '').trim();
+  const lower = trimmed.toLowerCase();
+  const normalized = (Array.isArray(rawCustomers) ? rawCustomers : [])
+    .map(normalizeAutocompleteCustomer)
+    .filter(Boolean);
+  const filtered = lower
+    ? normalized.filter((c) => c.firstName.toLowerCase().includes(lower))
+    : normalized;
+  filtered.sort((a, b) => {
+    if (lower) {
+      const aPrefix = a.firstName.toLowerCase().startsWith(lower) ? 0 : 1;
+      const bPrefix = b.firstName.toLowerCase().startsWith(lower) ? 0 : 1;
+      if (aPrefix !== bPrefix) return aPrefix - bPrefix;
+    }
+    const firstCmp = a.firstName.localeCompare(b.firstName, undefined, { sensitivity: 'base' });
+    if (firstCmp !== 0) return firstCmp;
+    return a.lastName.localeCompare(b.lastName, undefined, { sensitivity: 'base' });
+  });
+  return filtered.slice(0, limit);
+}
+
+async function runManualCustomerSearch(query) {
+  const seq = ++manualCustomerSearchSeq;
+  renderManualCustomerDropdown({ status: 'loading', query });
+  try {
+    const trimmed = String(query || '').trim();
+    let customers = [];
+    try {
+      const data = await api(`/customers/search?q=${encodeURIComponent(trimmed)}&limit=30`);
+      const list = Array.isArray(data?.customers) ? data.customers : (Array.isArray(data) ? data : []);
+      customers = list.map(normalizeAutocompleteCustomer).filter(Boolean);
+    } catch (primaryError) {
+      // Reuse existing GET /api/customers?search=... endpoint if /customers/search returns 404
+      if (primaryError?.status === 404) {
+        const fallbackData = await api(`/customers?search=${encodeURIComponent(trimmed)}&limit=100`);
+        const rawList = Array.isArray(fallbackData?.customers) ? fallbackData.customers : [];
+        customers = rankAndFilterFallbackCustomers(rawList, trimmed, 30);
+      } else {
+        throw primaryError;
+      }
+    }
+    if (seq !== manualCustomerSearchSeq) return;
+    if (manualOrderModal && manualOrderModal.hidden) return;
+    manualCustomerActiveIndex = -1;
+    renderManualCustomerDropdown({
+      status: 'results',
+      customers,
+      query: trimmed
+    });
+  } catch (error) {
+    if (seq !== manualCustomerSearchSeq) return;
+    if (manualOrderModal && manualOrderModal.hidden) return;
+    renderManualCustomerDropdown({
+      status: 'error',
+      query,
+      errorMessage: error?.message || 'Could not load customers.'
+    });
+  }
+}
+
+function searchManualCustomers(query = '', { immediate = false } = {}) {
+  clearTimeout(manualCustomerSearchTimer);
+  if (immediate) {
+    return runManualCustomerSearch(query);
+  }
+  return new Promise((resolve) => {
+    manualCustomerSearchTimer = setTimeout(async () => {
+      await runManualCustomerSearch(query);
+      resolve();
+    }, 180);
+  });
+}
+
+function bindManualCustomerAutocomplete() {
+  const { firstNameInput, dropdown, clearBtn } = getManualCustomerElements();
+  if (!firstNameInput || firstNameInput.dataset?.autocompleteBound === 'true') return;
+  if (firstNameInput.dataset) firstNameInput.dataset.autocompleteBound = 'true';
+
+  firstNameInput.addEventListener('focus', () => {
+    searchManualCustomers(firstNameInput.value || '', { immediate: true });
+  });
+
+  firstNameInput.addEventListener('click', () => {
+    if (dropdown?.hidden) {
+      searchManualCustomers(firstNameInput.value || '', { immediate: true });
+    }
+  });
+
+  firstNameInput.addEventListener('input', () => {
+    searchManualCustomers(firstNameInput.value || '', { immediate: false });
+  });
+
+  firstNameInput.addEventListener('keydown', (event) => {
+    if (!dropdown || dropdown.hidden || !manualCustomerSearchResults.length) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      manualCustomerActiveIndex = (manualCustomerActiveIndex + 1) % manualCustomerSearchResults.length;
+      renderManualCustomerDropdown({
+        status: 'results',
+        customers: manualCustomerSearchResults,
+        query: firstNameInput.value || ''
+      });
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      manualCustomerActiveIndex = manualCustomerActiveIndex <= 0
+        ? manualCustomerSearchResults.length - 1
+        : manualCustomerActiveIndex - 1;
+      renderManualCustomerDropdown({
+        status: 'results',
+        customers: manualCustomerSearchResults,
+        query: firstNameInput.value || ''
+      });
+    } else if (event.key === 'Enter' && manualCustomerActiveIndex >= 0) {
+      const selected = manualCustomerSearchResults[manualCustomerActiveIndex];
+      if (selected) {
+        event.preventDefault();
+        selectManualCustomer(selected);
+      }
+    }
+  });
+
+  dropdown?.addEventListener('mousedown', (event) => {
+    // Keep input focused cleanly until click completes on the dropdown item
+    if (event.target.closest('.customer-autocomplete-option')) {
+      event.preventDefault();
+    }
+  });
+
+  dropdown?.addEventListener('click', (event) => {
+    const option = event.target.closest('.customer-autocomplete-option');
+    if (!option) return;
+    const index = Number(option.dataset.customerIndex);
+    const selected = Number.isInteger(index) ? manualCustomerSearchResults[index] : null;
+    if (selected) {
+      selectManualCustomer(selected);
+    }
+  });
+
+  clearBtn?.addEventListener('click', () => {
+    clearSelectedManualCustomer({ clearFields: true, focusFirstName: true, openDropdown: true });
+  });
+
+  document.addEventListener('click', (event) => {
+    if (dropdown?.hidden) return;
+    const { wrapper: currentWrapper } = getManualCustomerElements();
+    if (currentWrapper && !currentWrapper.contains(event.target)) {
+      closeManualCustomerDropdown();
+    }
+  });
+}
+
+bindManualCustomerAutocomplete();
+
 function createEmptyManualItemRow() {
   return { id: ++manualOrderItemRowSeq, itemKey: '', customName: '', size: '', quantity: '1', isCustom: false };
 }
 
 function closeManualOrderModal() {
   if (!manualOrderModal || !manualOrderForm) return;
+  clearTimeout(manualCustomerSearchTimer);
+  manualCustomerSearchSeq++;
   manualOrderModal.hidden = true;
   manualOrderModal.setAttribute('aria-hidden', 'true');
   manualOrderForm.reset();
+  clearSelectedManualCustomer({ clearFields: true, focusFirstName: false, openDropdown: false });
   document.getElementById('manualOrderMessage').textContent = '';
   setManualCatalogStatus('', '');
   manualOrderItems = [];
@@ -4448,7 +4801,12 @@ function openManualOrderModal(fulfillment) {
   const isPickup = manualOrderMode === 'pickup';
   document.getElementById('manualOrderTitle').textContent = isPickup ? 'Add Pickup Order' : 'Add Delivery Order';
   document.getElementById('manualOrderFulfillment').textContent = isPickup ? 'Pickup order' : 'Delivery order';
-  document.getElementById('manualAddressLabel').hidden = isPickup;
+  const addressLabel = document.getElementById('manualAddressLabel');
+  if (addressLabel) addressLabel.hidden = isPickup;
+  const locationRow = document.getElementById('manualCustomerLocationRow');
+  if (locationRow) locationRow.classList.toggle('pickup-mode', isPickup);
+  clearSelectedManualCustomer({ clearFields: true, focusFirstName: false, openDropdown: false });
+  bindManualCustomerAutocomplete();
   manualPickupDateField.hidden = false;
   manualPickupDate.required = true;
   manualPickupDate.min = getLocalDateString();
@@ -4778,6 +5136,41 @@ manualOrderForm?.addEventListener('submit', async (event) => {
     return;
   }
 
+  const firstNameInput = document.getElementById('manualFirstName');
+  const lastNameInput = document.getElementById('manualLastName');
+  const phoneInput = document.getElementById('manualPhone');
+  const emailInput = document.getElementById('manualEmail');
+  const areaInput = document.getElementById('manualArea');
+  const addressInput = document.getElementById('manualAddress');
+
+  const firstName = String(firstNameInput?.value || '').trim();
+  const lastName = String(lastNameInput?.value || '').trim();
+  const phone = String(phoneInput?.value || '').trim();
+  const email = String(emailInput?.value || '').trim().toLowerCase();
+  const area = String(areaInput?.value || '').trim();
+  const address = String(addressInput?.value || '').trim();
+
+  if (!firstName) {
+    message.textContent = 'Customer first name is required.';
+    firstNameInput?.focus();
+    return;
+  }
+  if (!lastName) {
+    message.textContent = 'Customer last name is required.';
+    lastNameInput?.focus();
+    return;
+  }
+  if (!phone || !/^[\d+\-()\s]{7,40}$/.test(phone) || !/\d/.test(phone)) {
+    message.textContent = 'Please enter a valid customer phone number.';
+    phoneInput?.focus();
+    return;
+  }
+  if (!email || !EMAIL_PATTERN.test(email)) {
+    message.textContent = 'Please enter a valid customer email address.';
+    emailInput?.focus();
+    return;
+  }
+
   // Build items payload — strip internal bookkeeping fields
   const itemsPayload = manualOrderItems.map((item) => ({
     productId: item.productId && /^[a-fA-F0-9]{24}$/.test(String(item.productId)) ? item.productId : null,
@@ -4807,20 +5200,26 @@ manualOrderForm?.addEventListener('submit', async (event) => {
   submitButton.disabled = true;
   message.textContent = 'Creating order...';
   try {
+    const orderPayload = {
+      firstName,
+      lastName,
+      phone,
+      email,
+      area,
+      items: itemsPayload,
+      plans: plansPayload,
+      amount,
+      fulfillment,
+      address,
+      pickupDate: manualPickupDate.value
+    };
+    if (manualSelectedCustomerId) {
+      orderPayload.customerId = manualSelectedCustomerId;
+    }
+
     await api('/orders/manual', {
       method: 'POST',
-      body: JSON.stringify({
-        firstName: document.getElementById('manualFirstName').value.trim(),
-        lastName: document.getElementById('manualLastName').value.trim(),
-        phone: document.getElementById('manualPhone').value.trim(),
-        email: document.getElementById('manualEmail').value.trim(),
-        items: itemsPayload,
-        plans: plansPayload,
-        amount,
-        fulfillment,
-        address: document.getElementById('manualAddress').value.trim(),
-        pickupDate: manualPickupDate.value
-      })
+      body: JSON.stringify(orderPayload)
     });
     closeManualOrderModal();
     await loadDashboardData();
@@ -5531,6 +5930,11 @@ document.getElementById('productEditModal')?.addEventListener('click', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    const customerDropdown = document.getElementById('manualCustomerDropdown');
+    if (customerDropdown && !customerDropdown.hidden) {
+      closeManualCustomerDropdown();
+      return;
+    }
     closeEditModal();
     closeAddModal();
     closeManualOrderModal();
@@ -6596,6 +7000,16 @@ if (typeof module !== 'undefined' && module.exports) {
     openAddCustomerModal,
     closeAddCustomerModal,
     renderCustomersTable,
+    searchManualCustomers,
+    renderManualCustomerDropdown,
+    selectManualCustomer,
+    clearSelectedManualCustomer,
+    closeManualCustomerDropdown,
+    bindManualCustomerAutocomplete,
+    get manualSelectedCustomerId() { return manualSelectedCustomerId; },
+    set manualSelectedCustomerId(v) { manualSelectedCustomerId = v; },
+    get manualCustomerSearchResults() { return manualCustomerSearchResults; },
+    set manualCustomerSearchResults(v) { manualCustomerSearchResults = v; },
     get currentEditCustomerId() { return currentEditCustomerId; },
     set currentEditCustomerId(v) { currentEditCustomerId = v; }
   };

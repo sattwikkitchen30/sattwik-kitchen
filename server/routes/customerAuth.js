@@ -49,8 +49,15 @@ router.post('/signup', async (req, res) => {
 
 router.post('/login', async (req, res) => {
   const { email, password } = req.body || {};
-  const customer = await Customer.findOne({ email: String(email || '').trim().toLowerCase() }).select('+passwordHash');
-  if (!customer || !customer.passwordHash || !bcrypt.compareSync(String(password || ''), customer.passwordHash)) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const rawPassword = String(password || '');
+  const candidates = await Customer.find({ email: cleanEmail })
+    .select('+passwordHash')
+    .sort({ updatedAt: -1, createdAt: -1 });
+  const customer = candidates.find(
+    (candidate) => candidate && candidate.passwordHash && bcrypt.compareSync(rawPassword, candidate.passwordHash)
+  );
+  if (!customer) {
     return res.status(401).json({ message: 'Invalid email or password.' });
   }
   res.json({ token: signCustomerToken(customer), customer: publicCustomer(customer) });

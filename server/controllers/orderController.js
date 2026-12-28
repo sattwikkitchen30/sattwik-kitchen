@@ -15,6 +15,7 @@ const { normalizeStatus, transitionOrderStatus } = require('../utils/orderStatus
 const { parseDateOnly } = require('../utils/dateFilter');
 const { expireSubscriptionOrders, resetBreakOrders } = require('../utils/dailyDeliveryReset');
 const { getEffectiveOrderComments, migrateLegacyFeedbackToComments, validateCommentText } = require('../utils/orderComments');
+const { findOrCreateCustomerWithDefaultPassword } = require('../utils/customerAccount');
 
 function extractOrderFulfillment(orderItems = []) {
   if (!orderItems.length) return 'pickup';
@@ -515,18 +516,29 @@ async function createManualOrder(req, res) {
     firstName, lastName, phone, email,
     items: rawItems,
     plans: rawPlans,
-    amount, fulfillment, address = '', pickupDate: pickupDateValue
+    amount, fulfillment, address = '', area, customerId: rawCustomerId, pickupDate: pickupDateValue
   } = req.body || {};
 
+  const cleanCustomerId = rawCustomerId ? String(rawCustomerId).trim() : '';
   const cleanFirstName = String(firstName || '').trim();
   const cleanLastName = String(lastName || '').trim();
   const cleanPhone = String(phone || '').trim();
   const cleanEmail = String(email || '').trim().toLowerCase();
+  const hasAreaInput = req.body && Object.prototype.hasOwnProperty.call(req.body, 'area') && area !== undefined && area !== null;
+  const cleanArea = hasAreaInput ? String(area).trim() : '';
+  const hasAddressInput = req.body && Object.prototype.hasOwnProperty.call(req.body, 'address') && address !== undefined && address !== null;
+  const cleanAddress = String(address || '').trim();
   const parsedAmount = Number(amount);
 
   // ── Customer validation ───────────────────────────────────────────────────
+  if (cleanCustomerId && !/^[a-fA-F0-9]{24}$/.test(cleanCustomerId)) {
+    return res.status(400).json({ message: 'Invalid selected customer ID.' });
+  }
   if (!cleanFirstName || !cleanLastName || !cleanPhone || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
     return res.status(400).json({ message: 'First name, last name, phone and a valid email are required.' });
+  }
+  if (!/^[\d+\-()\s]{7,40}$/.test(cleanPhone) || !/\d/.test(cleanPhone)) {
+    return res.status(400).json({ message: 'Please enter a valid phone number.' });
   }
   if (!Number.isFinite(parsedAmount) || parsedAmount < 0) {
     return res.status(400).json({ message: 'Enter a valid non-negative amount.' });
@@ -601,6 +613,24 @@ async function createManualOrder(req, res) {
     if (!member) return res.status(400).json({ message: 'Delivery member not found' });
     if (!member.active) return res.status(400).json({ message: 'Cannot assign order to an inactive delivery member' });
     assignedDeliveryMemberId = member._id;
+  }
+
+  // ── Pre-validate selected existing customer before stock changes ──────────
+  let existingSelectedCustomer = null;
+  if (cleanCustomerId) {
+    existingSelectedCustomer = await Customer.findById(cleanCustomerId);
+    if (!existingSelectedCustomer) {
+      return res.status(404).json({ message: 'Selected customer was not found.' });
+    }
+    if (typeof Customer.findOne === 'function') {
+      const emailConflict = await Customer.findOne({
+        _id: { $ne: existingSelectedCustomer._id },
+        email: cleanEmail
+      }).lean();
+      if (emailConflict) {
+        return res.status(409).json({ message: 'A customer with this email address already exists.' });
+      }
+    }
   }
 
   // ── Build order items: stock-check and decrement pickup products ──────────
@@ -695,28 +725,62 @@ async function createManualOrder(req, res) {
   const orderFulfillment = hasDelivery && hasPickup ? 'mixed' : hasDelivery ? 'delivery' : 'pickup';
   const subscriptionDates = hasDelivery ? getSubscriptionServiceDates(selectedOrderDate) : null;
 
-  // ── Upsert customer ───────────────────────────────────────────────────────
+  // ── Associate existing selected customer or find/create with default password ─
   let customer;
   try {
-    customer = await Customer.findOneAndUpdate(
-      { email: cleanEmail, phone: cleanPhone },
-      {
-        $setOnInsert: {
-          firstName: cleanFirstName, lastName: cleanLastName,
-          phone: cleanPhone, email: cleanEmail,
-          address: String(address).trim()
-        }
-      },
-      { new: true, upsert: true, setDefaultsOnInsert: true, runValidators: true }
-    );
+    if (existingSelectedCustomer) {
+      // Preserve passwordHash, mustChangePassword, and tokenVersion untouched.
+      // Only update editable profile fields when admin corrected them in the form.
+      const isPickupMode = String(fulfillment || '').toLowerCase() === 'pickup';
+      let changed = false;
+      if (existingSelectedCustomer.firstName !== cleanFirstName) {
+        existingSelectedCustomer.firstName = cleanFirstName;
+        changed = true;
+      }
+      if (existingSelectedCustomer.lastName !== cleanLastName) {
+        existingSelectedCustomer.lastName = cleanLastName;
+        changed = true;
+      }
+      if (existingSelectedCustomer.phone !== cleanPhone) {
+        existingSelectedCustomer.phone = cleanPhone;
+        changed = true;
+      }
+      if (existingSelectedCustomer.email !== cleanEmail) {
+        existingSelectedCustomer.email = cleanEmail;
+        changed = true;
+      }
+      if (hasAreaInput && existingSelectedCustomer.area !== cleanArea) {
+        existingSelectedCustomer.area = cleanArea;
+        changed = true;
+      }
+      if (hasAddressInput && (!isPickupMode || cleanAddress !== '') && existingSelectedCustomer.address !== cleanAddress) {
+        existingSelectedCustomer.address = cleanAddress;
+        changed = true;
+      }
+      if (changed && typeof existingSelectedCustomer.save === 'function') {
+        await existingSelectedCustomer.save();
+      }
+      customer = existingSelectedCustomer;
+    } else {
+      const result = await findOrCreateCustomerWithDefaultPassword(Customer, {
+        firstName: cleanFirstName,
+        lastName: cleanLastName,
+        phone: cleanPhone,
+        email: cleanEmail,
+        area: cleanArea,
+        address: cleanAddress
+      });
+      customer = result.customer;
+    }
   } catch (error) {
-    // Roll back stock on customer upsert failure
+    // Roll back stock on customer lookup/creation/update failure
     for (const [productId, qty] of stockChanges) {
       await Product.updateOne({ _id: productId }, { $inc: { stock: qty } });
     }
-    if (error.code !== 11000) throw error;
-    customer = await Customer.findOne({ email: cleanEmail, phone: cleanPhone });
-    if (!customer) throw error;
+    if (error && error.code === 11000) {
+      return res.status(409).json({ message: 'A customer with this email address already exists.' });
+    }
+    throw error;
   }
 
   let detectedTiffinPlan = null;
@@ -760,8 +824,8 @@ async function createManualOrder(req, res) {
         lastName: cleanLastName,
         phone: cleanPhone,
         email: cleanEmail,
-        address: String(address || customer.address || customer.area || '').trim(),
-        area: customer.area || ''
+        address: String(cleanAddress || customer.address || cleanArea || customer.area || '').trim(),
+        area: hasAreaInput ? cleanArea : (customer.area || '')
       },
       items: orderItems,
       fulfillment: orderFulfillment,

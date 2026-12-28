@@ -9,6 +9,17 @@ function signCustomerToken(customer) {
   );
 }
 
+function isAllowedBeforePasswordChange(req) {
+  const base = String(req.baseUrl || '').toLowerCase();
+  const routePath = String(req.path || '').toLowerCase();
+  const method = String(req.method || 'GET').toUpperCase();
+  if (base.endsWith('/customer-auth')) {
+    if (method === 'GET' && routePath === '/me') return true;
+    if (method === 'POST' && (routePath === '/change-password' || routePath === '/logout')) return true;
+  }
+  return false;
+}
+
 async function customerAuthRequired(req, res, next) {
   try {
     const header = req.headers.authorization || '';
@@ -20,6 +31,13 @@ async function customerAuthRequired(req, res, next) {
     if (!customer) return res.status(401).json({ message: 'Customer account no longer exists' });
     if (payload.tv !== undefined && customer.tokenVersion !== undefined && payload.tv !== (customer.tokenVersion || 0)) {
       return res.status(401).json({ message: 'Password changed — please sign in again' });
+    }
+    if (customer.mustChangePassword && !isAllowedBeforePasswordChange(req)) {
+      return res.status(403).json({
+        message: 'You must change your temporary password before accessing your account.',
+        code: 'PASSWORD_CHANGE_REQUIRED',
+        mustChangePassword: true
+      });
     }
     req.customer = customer;
     next();

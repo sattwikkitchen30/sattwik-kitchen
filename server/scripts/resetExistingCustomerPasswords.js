@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 'use strict';
 
-require('dotenv').config({ path: require('path').resolve(__dirname, '../../.env') });
 const path = require('path');
 const mongoose = require('mongoose');
 const Customer = require('../models/Customer');
@@ -10,6 +9,7 @@ const DeliveryMember = require('../models/DeliveryMember');
 const MigrationState = require('../models/MigrationState');
 const {
   sanitizeMongoUri,
+  isLocalMongoUri,
   runDryRun,
   executeOneTimePasswordReset,
   restoreCustomerBackup
@@ -25,6 +25,7 @@ function parseArgs(argv) {
   };
 
   return {
+    production: args.has('--production'),
     apply: args.has('--apply'),
     dryRun: args.has('--dry-run') || (!args.has('--apply') && !args.has('--restore') && !argv.some((a) => a.startsWith('--restore='))),
     restoreFile: getValue('--restore'),
@@ -32,9 +33,26 @@ function parseArgs(argv) {
   };
 }
 
+function resolveMigrationConnection(options) {
+  if (!options.production) {
+    require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
+    return process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/sattwik-kitchen';
+  }
+
+  // Never load local .env in --production mode so local DBs cannot be targeted accidentally.
+  const prodUri = String(process.env.PRODUCTION_MONGO_URI || process.env.MONGO_URI || '').trim();
+  if (!prodUri) {
+    throw new Error('--production requires MONGO_URI or PRODUCTION_MONGO_URI in the process environment (local .env is ignored).');
+  }
+  if (isLocalMongoUri(prodUri)) {
+    throw new Error('Refusing --production execution against a local or test MongoDB database.');
+  }
+  return prodUri;
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
-  const uri = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/sattwik-kitchen';
+  const uri = resolveMigrationConnection(options);
   const sanitizedUri = sanitizeMongoUri(uri);
 
   await mongoose.connect(uri);
@@ -48,7 +66,7 @@ async function main() {
         MigrationStateModel: MigrationState,
         backupFile: path.resolve(options.restoreFile)
       });
-      console.log(JSON.stringify({ mode: 'restore', targetDatabase, ...result }, null, 2));
+      console.log(JSON.stringify({ mode: 'restore', production: options.production, databaseName: dbName, targetDatabase, ...result }, null, 2));
       return;
     }
 
@@ -58,9 +76,10 @@ async function main() {
         MigrationStateModel: MigrationState,
         AdminModel: Admin,
         DeliveryMemberModel: DeliveryMember,
+        dbName,
         targetDatabase
       });
-      console.log(JSON.stringify(summary, null, 2));
+      console.log(JSON.stringify({ production: options.production, ...summary }, null, 2));
       return;
     }
 
@@ -71,13 +90,17 @@ async function main() {
       dbName,
       targetDatabase
     });
-    console.log(JSON.stringify({ mode: 'apply', ...result }, null, 2));
+    console.log(JSON.stringify({ mode: 'apply', production: options.production, databaseName: dbName, ...result }, null, 2));
   } finally {
     await mongoose.disconnect();
   }
 }
 
-main().catch((err) => {
-  console.error('[migration] Failed:', err.message);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error('[migration] Failed:', err.message);
+    process.exit(1);
+  });
+}
+
+module.exports = { parseArgs, resolveMigrationConnection };

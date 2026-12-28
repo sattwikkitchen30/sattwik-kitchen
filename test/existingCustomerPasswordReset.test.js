@@ -27,10 +27,12 @@ const { wrapRouter } = require('../server/utils/asyncRoutes');
 const {
   MIGRATION_KEY,
   sanitizeMongoUri,
+  isLocalMongoUri,
   runDryRun,
   executeOneTimePasswordReset,
   restoreCustomerBackup
 } = require('../server/utils/resetCustomerPasswordsMigration');
+const { resolveMigrationConnection } = require('../server/scripts/resetExistingCustomerPasswords');
 
 let server;
 let baseUrl;
@@ -128,11 +130,32 @@ describe('One-Time Customer Password Migration & First-Login Enforcement', () =>
     await mongoose.disconnect();
   });
 
-  it('1. sanitizeMongoUri hides credentials and server startup does not auto-reset passwords', () => {
+  it('1. sanitizeMongoUri hides credentials, --production rejects local URIs, and server startup does not auto-reset passwords', () => {
     assert.equal(
-      sanitizeMongoUri('mongodb+srv://dbuser:SuperSecret99@cluster0.example.mongodb.net/sattwik'),
+      sanitizeMongoUri('mongodb+srv://dbuser:SuperSecret99@cluster0.example.mongodb.net/sattwik?retryWrites=true'),
       'mongodb+srv://***:***@cluster0.example.mongodb.net/sattwik'
     );
+    assert.equal(isLocalMongoUri('mongodb://127.0.0.1:27017/sattwik-kitchen-test'), true);
+    assert.equal(isLocalMongoUri('mongodb+srv://dbuser:SuperSecret99@cluster0.example.mongodb.net/sattwik-kitchen'), false);
+
+    const prevProdUri = process.env.PRODUCTION_MONGO_URI;
+    const prevMongoUri = process.env.MONGO_URI;
+    try {
+      delete process.env.PRODUCTION_MONGO_URI;
+      process.env.MONGO_URI = 'mongodb://127.0.0.1:27017/sattwik-kitchen-test';
+      assert.throws(() => resolveMigrationConnection({ production: true }), /Refusing --production/);
+
+      process.env.PRODUCTION_MONGO_URI = 'mongodb+srv://dbuser:SuperSecret99@cluster0.example.mongodb.net/sattwik-kitchen';
+      assert.equal(
+        resolveMigrationConnection({ production: true }),
+        'mongodb+srv://dbuser:SuperSecret99@cluster0.example.mongodb.net/sattwik-kitchen'
+      );
+    } finally {
+      if (prevProdUri === undefined) delete process.env.PRODUCTION_MONGO_URI;
+      else process.env.PRODUCTION_MONGO_URI = prevProdUri;
+      if (prevMongoUri === undefined) delete process.env.MONGO_URI;
+      else process.env.MONGO_URI = prevMongoUri;
+    }
 
     const serverJs = fs.readFileSync(path.join(__dirname, '../server/server.js'), 'utf8');
     const dbJs = fs.readFileSync(path.join(__dirname, '../server/config/db.js'), 'utf8');

@@ -13,7 +13,41 @@ const MIGRATION_KEY = 'reset-existing-customers-default-password-v1';
 function sanitizeMongoUri(uri) {
   const raw = String(uri || '').trim();
   if (!raw) return 'unknown';
-  return raw.replace(/(\/\/)([^/@:]+):([^/@]+)@/, '$1***:***@');
+  try {
+    const parsed = new URL(raw);
+    if (parsed.username || parsed.password) {
+      parsed.username = '***';
+      parsed.password = '***';
+    }
+    parsed.search = '';
+    return parsed.toString();
+  } catch (_err) {
+    return raw
+      .replace(/(\/\/)([^/@:]+):([^/@]+)@/, '$1***:***@')
+      .replace(/(\/\/)([^/@]+)@/, '$1***@')
+      .split('?')[0];
+  }
+}
+
+function isLocalMongoUri(uri) {
+  const raw = String(uri || '').trim();
+  if (!raw) return false;
+  const lower = raw.toLowerCase();
+  if (lower.includes('127.0.0.1') || lower.includes('localhost') || lower.includes('[::1]')) {
+    return true;
+  }
+  try {
+    const parsed = new URL(raw);
+    const dbName = parsed.pathname.replace(/^\/+/, '').toLowerCase();
+    if (dbName === 'sattwik-kitchen-test' || dbName === 'sattwik-kitchen-migration-spec-test') {
+      return true;
+    }
+  } catch (_err) {
+    if (lower.includes('sattwik-kitchen-test') || lower.includes('sattwik-kitchen-migration-spec-test')) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function buildSafeTimestamp() {
@@ -135,6 +169,7 @@ async function runDryRun({
   MigrationStateModel,
   AdminModel = null,
   DeliveryMemberModel = null,
+  dbName = '',
   targetDatabase = ''
 }) {
   const existingState = await MigrationStateModel.findOne({ key: MIGRATION_KEY }).lean();
@@ -194,6 +229,7 @@ async function runDryRun({
   return {
     dryRun: true,
     migrationKey: MIGRATION_KEY,
+    databaseName: dbName || CustomerModel.db?.name || 'unknown',
     targetDatabase: sanitizeMongoUri(targetDatabase),
     collectionName: CustomerModel.collection?.name || 'customers',
     migrationStatus: existingState?.status || 'not_started',
@@ -443,6 +479,7 @@ async function restoreCustomerBackup({ CustomerModel, MigrationStateModel = null
 module.exports = {
   MIGRATION_KEY,
   sanitizeMongoUri,
+  isLocalMongoUri,
   classifyCustomerAccount,
   accountNeedsModification,
   createCustomerBackup,
